@@ -69,7 +69,7 @@ func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
 			content = append(content, s.Value...)
 		}
 		for _, v := range versions {
-			if bytes.Equal(v.Data, content) {
+			if len(content) > 0 && bytes.Equal(v.Data, content) {
 				return v, true
 			}
 		}
@@ -92,13 +92,7 @@ func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
 			}
 			continue
 		}
-		// A hand-added comment inside a YAML list is not a sops.Comment in d
-		// (the decrypting cipher passes it through as a string). A string list
-		// item that is a comment of the version is therefore ignored too.
-		// Limitation: a real string value equal to such a comment is ignored as
-		// well, which can only make a match look like a difference.
-		comments := commentTexts(loaded.branches)
-		if slices.Equal(treeIdentity(d.Branches, comments), treeIdentity(loaded.branches, nil)) {
+		if slices.Equal(treeIdentity(d.Branches), treeIdentity(loaded.branches)) {
 			return v, true
 		}
 	}
@@ -134,7 +128,9 @@ func partialLeaks(d decryptedFile, versions []plainVersion) []leak {
 			ix := indexOf(i)
 			held := ix.texts[secret.Value] || ix.texts[strings.TrimSpace(secret.Value)]
 			if !ix.loaded.ok {
-				held = bytes.Contains(v.Data, []byte(secret.Value))
+				trimmed := strings.TrimSpace(secret.Value)
+				held = bytes.Contains(v.Data, []byte(secret.Value)) ||
+					(trimmed != "" && bytes.Contains(v.Data, []byte(trimmed)))
 			}
 			if held {
 				leaks = append(leaks, leak{Secret: secret, Version: v})
@@ -146,41 +142,37 @@ func partialLeaks(d decryptedFile, versions []plainVersion) []leak {
 }
 
 // treeIdentity returns the sorted pairs of key path and value of the tree: list
-// items indexed (comments do not count), comments skipped, and the strings of
-// skipStrings skipped inside lists.
-func treeIdentity(branches sops.TreeBranches, skipStrings map[string]bool) []string {
+// items indexed (comments do not count), comments skipped.
+func treeIdentity(branches sops.TreeBranches) []string {
 	var out []string
 	for _, branch := range branches {
-		out = walkBranch(out, "", branch, skipStrings)
+		out = walkBranch(out, "", branch)
 	}
 	slices.Sort(out)
 	return out
 }
 
-func walkBranch(out []string, prefix string, branch sops.TreeBranch, skip map[string]bool) []string {
+func walkBranch(out []string, prefix string, branch sops.TreeBranch) []string {
 	for _, item := range branch {
 		if _, isComment := item.Key.(sops.Comment); isComment {
 			continue
 		}
-		out = walkValue(out, prefix+"/"+strconv.Quote(fmt.Sprint(item.Key)), item.Value, skip)
+		out = walkValue(out, prefix+"/"+strconv.Quote(fmt.Sprint(item.Key)), item.Value)
 	}
 	return out
 }
 
-func walkValue(out []string, path string, value any, skip map[string]bool) []string {
+func walkValue(out []string, path string, value any) []string {
 	switch v := value.(type) {
 	case sops.TreeBranch:
-		return walkBranch(out, path, v, skip)
+		return walkBranch(out, path, v)
 	case []any:
 		n := 0
 		for _, element := range v {
 			if _, isComment := element.(sops.Comment); isComment {
 				continue
 			}
-			if s, isString := element.(string); isString && skip[s] {
-				continue
-			}
-			out = walkValue(out, path+"["+strconv.Itoa(n)+"]", element, skip)
+			out = walkValue(out, path+"["+strconv.Itoa(n)+"]", element)
 			n++
 		}
 		return out
@@ -189,13 +181,6 @@ func walkValue(out []string, path string, value any, skip map[string]bool) []str
 	default:
 		return append(out, path+"\x00"+fmt.Sprint(v))
 	}
-}
-
-// commentTexts returns the texts of the comments of the tree.
-func commentTexts(branches sops.TreeBranches) map[string]bool {
-	texts := map[string]bool{}
-	collectTexts(branches, nil, texts)
-	return texts
 }
 
 // textsOf returns the texts of the scalars and the comments of the tree.

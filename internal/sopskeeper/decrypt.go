@@ -111,9 +111,13 @@ func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
 		return decryptedFile{}, fail
 	}
 
+	listComments := commentsInLists(loaded.Tree.Branches)
 	cipher := &collectingCipher{inner: aes.NewCipher(), paths: paths}
 	if _, err := loaded.Tree.Decrypt(key, cipher); err != nil || cipher.failed {
 		return decryptedFile{}, fail
+	}
+	for _, c := range listComments {
+		c.restore()
 	}
 
 	return decryptedFile{
@@ -122,4 +126,48 @@ func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
 		Branches: loaded.Tree.Branches,
 		Secrets:  cipher.secrets,
 	}, nil
+}
+
+// listComment is a comment inside a list. sops walks a list without wrapping a
+// decrypted comment back into a sops.Comment, as it does for a map entry, and
+// the collecting cipher passes a plaintext one through as a string: the
+// position is remembered so decryptFile can turn the string back.
+type listComment struct {
+	list    []any
+	index   int
+	comment sops.Comment
+}
+
+// restore turns a comment that decryption left as a string back into a comment.
+// Decryption replaces the items of a list in place, so the position is stable.
+func (c listComment) restore() {
+	if text, isString := c.list[c.index].(string); isString {
+		c.list[c.index] = sops.Comment{Value: text, Inline: c.comment.Inline}
+	}
+}
+
+// commentsInLists returns the comments that sit inside the lists of the tree.
+func commentsInLists(branches sops.TreeBranches) []listComment {
+	var found []listComment
+	var visit func(value any)
+	visit = func(value any) {
+		switch v := value.(type) {
+		case sops.TreeBranch:
+			for _, item := range v {
+				visit(item.Value)
+			}
+		case []any:
+			for i, element := range v {
+				if comment, isComment := element.(sops.Comment); isComment {
+					found = append(found, listComment{list: v, index: i, comment: comment})
+					continue
+				}
+				visit(element)
+			}
+		}
+	}
+	for _, branch := range branches {
+		visit(branch)
+	}
+	return found
 }

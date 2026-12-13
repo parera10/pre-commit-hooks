@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getsops/sops/v3"
@@ -132,4 +133,21 @@ func TestSopsLoggersSilenced(t *testing.T) {
 	for name, logger := range logging.Loggers {
 		assert.Equal(t, io.Discard, logger.Out, name)
 	}
+}
+
+func TestDecryptFileListComment(t *testing.T) {
+	data, identity := encryptFixtureKey(t, formats.Yaml, []byte("l:\n  - a\n  - b\n"), Options{})
+	data = []byte(strings.Replace(string(data), "    - ENC", "    # added by hand\n    - ENC", 1))
+	useSopsKey(t, identity)
+
+	loaded, ok := LoadEncrypted("a.yaml", data)
+	require.True(t, ok)
+	got, err := decryptFile("a.yaml", loaded)
+	require.NoError(t, err)
+
+	list, isList := got.Branches[0][0].Value.([]any)
+	require.True(t, isList)
+	require.Len(t, list, 3)
+	assert.Equal(t, sops.Comment{Value: " added by hand"}, list[0])
+	assert.Equal(t, "a", list[1])
 }

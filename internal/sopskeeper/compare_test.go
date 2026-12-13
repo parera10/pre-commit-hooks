@@ -1,6 +1,7 @@
 package sopskeeper
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
@@ -48,10 +49,6 @@ func TestWholeMatch(t *testing.T) {
 		{
 			"yaml_list_items_indexed", plainTree(t, formats.Yaml, "l: [a, b]\n"),
 			[]plainVersion{version("aaaaaaa", formats.Yaml, "l: [b, a]\n")}, "",
-		},
-		{
-			"yaml_stray_string_for_a_comment_in_a_list", plainTree(t, formats.Yaml, "l:\n  - a\n  - note\n  - b\n"),
-			[]plainVersion{version("aaaaaaa", formats.Yaml, "l:\n  - a\n  # note\n  - b\n")}, "aaaaaaa",
 		},
 		{
 			"unloadable_different_from_emitted", plainTree(t, formats.Yaml, "a: 1\n"),
@@ -135,4 +132,43 @@ func TestPartialLeaks(t *testing.T) {
 			assert.Equal(t, tt.d.Secrets[0], got[0].Secret)
 		})
 	}
+}
+
+// TestWholeMatchHandAddedListComment goes through real encryption: a comment
+// added by hand inside an encrypted list must not make the file look different.
+func TestWholeMatchHandAddedListComment(t *testing.T) {
+	tests := []struct {
+		name, version string
+	}{
+		{"plain_without_comment", "l:\n  - a\n  - b\n"},
+		{"plain_with_other_comment_spacing", "l:\n  - a\n  #added by hand\n  - b\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, identity := encryptFixtureKey(t, formats.Yaml, []byte("l:\n  - a\n  - b\n"), Options{})
+			data = []byte(strings.Replace(string(data), "    - ENC", "    # added by hand\n    - ENC", 1))
+			require.Contains(t, string(data), "# added by hand")
+			useSopsKey(t, identity)
+
+			loaded, ok := LoadEncrypted("a.yaml", data)
+			require.True(t, ok)
+			d, err := decryptFile("a.yaml", loaded)
+			require.NoError(t, err)
+
+			_, matched := wholeMatch(d, []plainVersion{version("aaaaaaa", formats.Yaml, tt.version)})
+			assert.True(t, matched)
+		})
+	}
+}
+
+func TestWholeMatchEmptyBinary(t *testing.T) {
+	d := decryptedFile{Format: formats.Binary, Whole: true, Secrets: []secretItem{{Path: "data"}}}
+	_, ok := wholeMatch(d, []plainVersion{version("aaaaaaa", formats.Binary, "")})
+	assert.False(t, ok)
+}
+
+func TestPartialLeaksUnloadableTrimmed(t *testing.T) {
+	d := decryptedFile{Format: formats.Yaml, Secrets: []secretItem{{Comment: true, Value: " hunter2"}}}
+	got := partialLeaks(d, []plainVersion{version("aaaaaaa", formats.Yaml, "a: [\n#hunter2\n")})
+	assert.Len(t, got, 1)
 }
