@@ -43,7 +43,10 @@ repos:
 Only these two flags are read, before the first file name; everything else
 is a file name (pre-commit passes the staged files), even one that starts with
 `-`, and `--` ends the flags. To skip files use the standard `exclude:` of
-pre-commit; `.sops.yaml` itself is never checked. If no `.sops.yaml` is found (searched upwards, as sops does) or it has
+pre-commit; the files of git and pre-commit are never checked: the `.sops.yaml` in use,
+`.sops-keeper.yaml`, `.pre-commit-config.yaml`, `.gitmodules`, `.mailmap` and
+`.git-blame-ignore-revs` (only at the repository root) and `.gitignore` and
+`.gitattributes` (in any directory). If no `.sops.yaml` is found (searched upwards, as sops does) or it has
 no `creation_rules`, the hook succeeds without reading any file.
 
 Like sops run from the repository root, the hook uses a single

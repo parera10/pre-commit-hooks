@@ -220,6 +220,39 @@ func TestRun(t *testing.T) {
 		)
 	})
 
+	t.Run("never_checked_files", func(t *testing.T) {
+		tests := []struct {
+			file string
+			pass bool
+		}{
+			{".sops-keeper.yaml", true},
+			{".pre-commit-config.yaml", true},
+			{".gitmodules", true},
+			{".mailmap", true},
+			{".git-blame-ignore-revs", true},
+			{".gitignore", true},
+			{".gitattributes", true},
+			{"sub/.gitignore", true},
+			{"sub/.gitattributes", true},
+			{"sub/.pre-commit-config.yaml", false},
+			{"sub/.sops-keeper.yaml", false},
+			{"sub/.gitmodules", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.file, func(t *testing.T) {
+				files := map[string][]byte{tt.file: []byte("a: b\n")}
+				code, stderr := runIn(t, runCatchAll, files, nil, "--require-all", tt.file)
+				if tt.pass {
+					assert.Equal(t, 0, code)
+					assert.Empty(t, stderr)
+					return
+				}
+				assert.Equal(t, 1, code)
+				assert.Contains(t, stderr, "file is not encrypted")
+			})
+		}
+	})
+
 	t.Run("unreadable_encrypted_does_not_print_value", func(t *testing.T) {
 		files := map[string][]byte{"app.env": brokenDotenvLine(t)}
 		code, stderr := runIn(t, runCatchAll, files, nil, "app.env")
