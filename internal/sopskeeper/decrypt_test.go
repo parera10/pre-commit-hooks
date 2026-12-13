@@ -2,9 +2,13 @@ package sopskeeper
 
 import (
 	"errors"
+	"io"
+	"slices"
 	"testing"
 
+	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
+	"github.com/getsops/sops/v3/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +39,7 @@ func TestDecryptFile(t *testing.T) {
 			wantSecrets: []secretItem{{Path: "token", Value: secret}},
 		},
 		{
-			name: "partial_comment", format: formats.Yaml, plain: "# secret\n# hunter2\n"+"a: b\n",
+			name: "partial_comment", format: formats.Yaml, plain: "# secret\n# hunter2\n" + "a: b\n",
 			opts:        Options{EncryptedCommentRegex: "^ secret"},
 			wantSecrets: []secretItem{{Path: "", Comment: true, Value: " hunter2"}, {Path: "a", Value: "b"}},
 		},
@@ -90,4 +94,42 @@ func TestDecryptFile(t *testing.T) {
 		assert.NotContains(t, err.Error(), secret)
 		assert.NotContains(t, err.Error(), "app")
 	})
+}
+
+func TestDecryptFileMovedComment(t *testing.T) {
+	const hidden = "hunter2"
+
+	data, identity := encryptFixtureKey(t, formats.Yaml, []byte("# secret\n# "+hidden+"\nm:\n  x: y\nn:\n  z: w\n"),
+		Options{EncryptedCommentRegex: "^ secret"})
+	useSopsKey(t, identity)
+
+	// Move both comments into the branch of "n": the encrypted one's
+	// additional data no longer matches its path, so sops cannot decrypt it.
+	loaded, ok := LoadEncrypted("a.yaml", data)
+	require.True(t, ok)
+	top := loaded.Tree.Branches[0]
+	require.Len(t, top, 4)
+	moved := slices.Clone(top[:2])
+	for i, item := range top {
+		if item.Key == "n" {
+			inner, isBranch := item.Value.(sops.TreeBranch)
+			require.True(t, isBranch)
+			top[i].Value = slices.Concat(moved, inner)
+		}
+	}
+	loaded.Tree.Branches[0] = top[2:]
+
+	_, err := decryptFile("a.yaml", loaded)
+	require.ErrorIs(t, err, errCannotDecrypt)
+	assert.NotContains(t, err.Error(), "ENC[")
+}
+
+// TestSopsLoggersSilenced checks that no sops logger writes anywhere: logrus
+// keeps the os.Stderr it saw when the logger was made, so swapping os.Stderr
+// in a test would not catch a leak.
+func TestSopsLoggersSilenced(t *testing.T) {
+	require.NotEmpty(t, logging.Loggers)
+	for name, logger := range logging.Loggers {
+		assert.Equal(t, io.Discard, logger.Out, name)
+	}
 }

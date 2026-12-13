@@ -3,13 +3,25 @@ package sopskeeper
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/getsops/sops/v3/keyservice"
+	"github.com/getsops/sops/v3/logging"
 )
+
+// init silences every sops logger for the whole package, not only decryption:
+// Tree.Decrypt logs a comment it cannot decrypt, with its text, at warning
+// level, and sops' loggers write to stderr. The hook prints only paths. The
+// loggers exist once sops' packages are initialised, before this init runs.
+func init() {
+	for _, logger := range logging.Loggers {
+		logger.SetOutput(io.Discard)
+	}
+}
 
 // errCannotDecrypt is returned when the file cannot be decrypted with the
 // keys of whoever runs the hook. It stands alone: sops' own error can quote
@@ -47,16 +59,20 @@ type collectingCipher struct {
 	// ":", to the paths that can be printed.
 	paths   map[string]string
 	secrets []secretItem
+	// failed is set when an ENC[...] value or comment could not be decrypted.
+	// Tree.Decrypt swallows the failure of a comment (and logs it), so it is
+	// remembered here for decryptFile.
+	failed bool
 }
 
 // Decrypt implements sops.Cipher.
 func (c *collectingCipher) Decrypt(ciphertext string, key []byte, additionalData string) (any, error) {
-	match := encryptedValue.FindStringSubmatch(ciphertext)
-	if match == nil {
+	if !encryptedValue.MatchString(ciphertext) {
 		return ciphertext, nil
 	}
 	plaintext, err := c.inner.Decrypt(ciphertext, key, additionalData)
 	if err != nil {
+		c.failed = true
 		return nil, err
 	}
 
@@ -82,6 +98,9 @@ func (c *collectingCipher) Encrypt(any, []byte, string) (string, error) {
 // (sops' local key service: age, PGP, KMS...). The MAC is not checked: the
 // hook only needs the values. Any failure is errCannotDecrypt with the file
 // name and nothing else.
+//
+// loaded is consumed: its tree is decrypted in place and holds plaintext
+// afterwards, even if decryptFile fails.
 func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
 	fail := fmt.Errorf("%s: %w", file, errCannotDecrypt)
 
@@ -93,7 +112,7 @@ func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
 	}
 
 	cipher := &collectingCipher{inner: aes.NewCipher(), paths: paths}
-	if _, err := loaded.Tree.Decrypt(key, cipher); err != nil {
+	if _, err := loaded.Tree.Decrypt(key, cipher); err != nil || cipher.failed {
 		return decryptedFile{}, fail
 	}
 
