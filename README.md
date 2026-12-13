@@ -29,7 +29,7 @@ It **never prints a value or a comment**, only the file, the key path
 ```yaml
 repos:
   - repo: https://github.com/parera10/pre-commit-hooks
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: sops-keeper
         # args: [--require-all]
