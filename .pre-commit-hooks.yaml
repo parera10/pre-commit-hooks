@@ -1,0 +1,6 @@
+- id: sops-keeper
+  name: sops-keeper
+  description: Rejects files covered by .sops.yaml that are not encrypted
+  entry: sops-keeper
+  language: golang
+  pass_filenames: true

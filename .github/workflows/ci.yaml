@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - uses: golangci/golangci-lint-action@v9
+      - name: go test
+        run: go test ./...
+      - name: Install pre-commit
+        run: pipx install pre-commit
+      - name: End-to-end test (pre-commit try-repo)
+        run: bash scripts/e2e-try-repo.sh

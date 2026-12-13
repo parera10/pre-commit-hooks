@@ -1,0 +1,538 @@
+package sopskeeper
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/getsops/sops/v3/cmd/sops/formats"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// checkRepo writes configYAML as .sops.yaml and files into a temporary
+// directory that becomes the working directory, and returns its Config.
+func checkRepo(t *testing.T, configYAML string, files map[string][]byte) *Config {
+	t.Helper()
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(".sops.yaml", []byte(configYAML), 0o600))
+	for name, content := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content, 0o600))
+	}
+
+	cfg, err := LoadConfig(".sops.yaml")
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	return cfg
+}
+
+func TestCheckFile(t *testing.T) {
+	const secretsRule = "creation_rules:\n  - path_regex: '^secrets/'\n    age: x\n"
+	const catchAllRegex = "creation_rules:\n  - encrypted_regex: '^token$'\n    age: x\n"
+	const anyFileRule = "creation_rules:\n  - path_regex: '.'\n    age: x\n"
+
+	tests := []struct {
+		name       string
+		config     string
+		file       string
+		content    func(t *testing.T) []byte
+		requireAll bool
+		want       []Violation
+	}{
+		{
+			name:    "required_plaintext",
+			config:  secretsRule,
+			file:    "secrets/db.yaml",
+			content: func(*testing.T) []byte { return []byte("user: x\n") },
+			want:    []Violation{{File: "secrets/db.yaml", Kind: NotEncrypted, Rule: 1}},
+		},
+		{
+			name:    "empty_file_required",
+			config:  secretsRule,
+			file:    "secrets/db.yaml",
+			content: func(*testing.T) []byte { return nil },
+			want:    []Violation{{File: "secrets/db.yaml", Kind: NotEncrypted, Rule: 1}},
+		},
+		{
+			name:   "required_encrypted_clean_yaml",
+			config: secretsRule,
+			file:   "secrets/db.yaml",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "required_encrypted_clean_json",
+			config: secretsRule,
+			file:   "secrets/db.json",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Json, []byte(`{"token": "a"}`), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "required_encrypted_clean_dotenv",
+			config: secretsRule,
+			file:   "secrets/db.env",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Dotenv, []byte("token=a\n"), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "required_encrypted_clean_ini",
+			config: secretsRule,
+			file:   "secrets/db.ini",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Ini, []byte("[s]\ntoken = a\n"), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "required_encrypted_clean_binary",
+			config: secretsRule,
+			file:   "secrets/db.bin",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Binary, []byte("raw bytes"), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "hand_edited",
+			config: secretsRule,
+			file:   "secrets/db.yaml",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets/db.yaml", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:   "policy_changed",
+			config: "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^(api|token)$'\n    age: x\n",
+			file:   "secrets/db.yaml",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Yaml, []byte("api: a\ntoken: plain-value\n"), Options{EncryptedRegex: "^api$"})
+			},
+			want: []Violation{{File: "secrets/db.yaml", Kind: NeedsReencrypt, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:   "hand_edited_reported_once",
+			config: "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^token$'\n    age: x\n",
+			file:   "secrets/db.yaml",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{EncryptedRegex: "^token$"})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets/db.yaml", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			// The binary store reads it (it is JSON underneath): detected, but
+			// a binary file gets no (a) or (b).
+			name:   "encrypted_json_under_binary_name",
+			config: anyFileRule,
+			file:   "secrets.conf",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Json, []byte(`{"token": "a"}`), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "encrypted_json_under_dotenv_name",
+			config: anyFileRule,
+			file:   "secrets.env",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Json, []byte(`{"token": "a", "user": "b"}`), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets.env", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:   "encrypted_ini_without_extension",
+			config: anyFileRule,
+			file:   "creds",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Ini, []byte("[s]\ntoken = a\nuser = b\n"), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "creds", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "s:token"}}},
+		},
+		{
+			// sops metadata, but no ENC[AES256_GCM, value: the other stores
+			// are not tried, so it is plaintext for its own (binary) format.
+			name:   "sops_metadata_without_encrypted_marker_not_probed",
+			config: anyFileRule,
+			file:   "notes.txt",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{})
+				return bytes.ReplaceAll(data, []byte("ENC[AES256_GCM,"), []byte("ENC[OTHER,"))
+			},
+			want: []Violation{{File: "notes.txt", Kind: NotEncrypted, Rule: 1}},
+		},
+		{
+			name:   "hand_edited_list_items_reported_once",
+			config: secretsRule,
+			file:   "secrets/db.yaml",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("tokens:\n  - a\n  - b\n"), Options{})
+				data = replaceNthEncrypted(t, data, 0, "plain-value")
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets/db.yaml", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "tokens"}}},
+		},
+		{
+			name:    "list_items_with_secret_reported_once",
+			config:  "creation_rules:\n  - encrypted_regex: '^tokens$'\n    age: x\n",
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("tokens:\n  - plain-value\n  - S3CRET\n") },
+			want:    []Violation{{File: "values.yaml", Kind: ContainsSecret, Rule: 1, Finding: Finding{Path: "tokens"}}},
+		},
+		{
+			name:    "catch_all_plaintext_without_require_all",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "app.yaml",
+			content: func(*testing.T) []byte { return []byte("user: x\n") },
+			want:    []Violation{},
+		},
+		{
+			name:       "catch_all_plaintext_with_require_all",
+			config:     "creation_rules:\n  - age: x\n",
+			file:       "app.yaml",
+			content:    func(*testing.T) []byte { return []byte("user: x\n") },
+			requireAll: true,
+			want:       []Violation{{File: "app.yaml", Kind: NotEncrypted, Rule: 1}},
+		},
+		{
+			name:   "catch_all_encrypted_hand_edited_without_require_all",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "app.yaml",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "app.yaml", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:   "catch_all_encrypted_policy_changed_without_require_all",
+			config: "creation_rules:\n  - encrypted_regex: '^(api|token)$'\n    age: x\n",
+			file:   "app.yaml",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Yaml, []byte("api: a\ntoken: plain-value\n"), Options{EncryptedRegex: "^api$"})
+			},
+			want: []Violation{{File: "app.yaml", Kind: NeedsReencrypt, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:    "catch_all_encrypted_regex_match",
+			config:  catchAllRegex,
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("db:\n  token: plain-value\n") },
+			want:    []Violation{{File: "values.yaml", Kind: ContainsSecret, Rule: 1, Finding: Finding{Path: "db:token"}}},
+		},
+		{
+			name:    "catch_all_encrypted_regex_no_match",
+			config:  catchAllRegex,
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("db:\n  user: x\n") },
+			want:    []Violation{},
+		},
+		{
+			name:    "catch_all_unencrypted_regex_skips_content_scan",
+			config:  "creation_rules:\n  - unencrypted_regex: '^public$'\n    age: x\n",
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("db:\n  token: plain-value\n") },
+			want:    []Violation{},
+		},
+		{
+			name:    "catch_all_binary_skips_content_scan",
+			config:  catchAllRegex,
+			file:    "cert.pem",
+			content: func(*testing.T) []byte { return []byte("token plain-value") },
+			want:    []Violation{},
+		},
+		{
+			name:    "helm_template_skipped",
+			config:  catchAllRegex,
+			file:    "templates/deploy.yaml",
+			content: func(*testing.T) []byte { return []byte("token: {{ .Values.token }}\n") },
+			want:    []Violation{},
+		},
+		{
+			name:    "integer_key_before_secret_still_scanned",
+			config:  catchAllRegex,
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("codes: {404: nf}\ntoken: S3CRET\n") },
+			want:    []Violation{{File: "values.yaml", Kind: ContainsSecret, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:    "integer_key_after_secret_still_scanned",
+			config:  catchAllRegex,
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("token: S3CRET\ncodes: {404: nf}\n") },
+			want:    []Violation{{File: "values.yaml", Kind: ContainsSecret, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			name:    "integer_key_on_the_secret_path",
+			config:  "creation_rules:\n  - encrypted_regex: '^404$'\n    age: x\n",
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("codes:\n  - {404: S3CRET, true: x}\n") },
+			want:    []Violation{{File: "values.yaml", Kind: ContainsSecret, Rule: 1, Finding: Finding{Path: "codes:404"}}},
+		},
+		{
+			// sops' YAML store cannot load a map used as a key, so the file is
+			// skipped like a Helm template: sops cannot encrypt it either.
+			name:    "composite_key_plaintext_skipped",
+			config:  catchAllRegex,
+			file:    "values.yaml",
+			content: func(*testing.T) []byte { return []byte("? {x: 1}\n: y\ntoken: S3CRET\n") },
+			want:    []Violation{},
+		},
+		{
+			name:   "encrypted_without_rule_ignored",
+			config: secretsRule,
+			file:   "other/db.yaml",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{},
+		},
+		{
+			name:    "unreadable_yaml_duplicate_key_catch_all",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "app.yaml",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{{File: "app.yaml", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_yaml_duplicate_key_catch_all_encrypted_regex",
+			config:  "creation_rules:\n  - encrypted_regex: '^apikey$'\n    age: x\n",
+			file:    "app.yaml",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{{File: "app.yaml", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_yaml_duplicate_key_path_regex",
+			config:  secretsRule,
+			file:    "secrets/db.yaml",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{{File: "secrets/db.yaml", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_dotenv_line_without_equals_catch_all",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "app.env",
+			content: brokenDotenvLine,
+			want:    []Violation{{File: "app.env", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_dotenv_line_without_equals_catch_all_encrypted_regex",
+			config:  "creation_rules:\n  - encrypted_regex: '^DB_TOKEN$'\n    age: x\n",
+			file:    "app.env",
+			content: brokenDotenvLine,
+			want:    []Violation{{File: "app.env", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_dotenv_line_without_equals_path_regex",
+			config:  secretsRule,
+			file:    "secrets/app.env",
+			content: brokenDotenvLine,
+			want:    []Violation{{File: "secrets/app.env", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:   "unreadable_json_catch_all",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "app.json",
+			content: func(t *testing.T) []byte {
+				// A value added by hand without the comma after it.
+				data := encryptFixture(t, formats.Json, []byte(`{"apikey": "a"}`), Options{})
+				return bytes.Replace(data, []byte("{"), []byte(`{"new": "PLAIN-JSON-VALUE"`), 1)
+			},
+			want: []Violation{{File: "app.json", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_without_rule_ignored",
+			config:  secretsRule,
+			file:    "other/app.yaml",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{},
+		},
+		{
+			// Documentation quoting an encrypted value and the sops: block in
+			// prose is not a sops file.
+			name:   "notes_quoting_encrypted_value_not_unreadable",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "notes.md",
+			content: func(*testing.T) []byte {
+				return []byte("A value looks like ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n" +
+					"and the metadata lives in the sops: block.\n")
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "unreadable_yaml_with_tab_catch_all",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "app.yaml",
+			content: func(t *testing.T) []byte {
+				return brokenBy(t, formats.Yaml, "db:\n  host: x\n", "  newkey: PLAIN\n\tbad: tab\n")
+			},
+			want: []Violation{{File: "app.yaml", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_ini_catch_all",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "app.ini",
+			content: func(t *testing.T) []byte { return brokenBy(t, formats.Ini, "[s]\ntoken = a\n", "[s\n") },
+			want:    []Violation{{File: "app.ini", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_kubeconfig_without_extension",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "kubeconfig",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{{File: "kubeconfig", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_env_production",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    ".env.production",
+			content: brokenDotenvLine,
+			want:    []Violation{{File: ".env.production", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			name:    "unreadable_enc_suffix",
+			config:  "creation_rules:\n  - age: x\n",
+			file:    "secrets.yaml.enc",
+			content: brokenYAMLDuplicateKey,
+			want:    []Violation{{File: "secrets.yaml.enc", Kind: Unreadable, Rule: 1}},
+		},
+		{
+			// A fenced example with sops: at column 0 is not a sops file.
+			name:   "markdown_with_sops_example_not_unreadable",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "README.md",
+			content: func(*testing.T) []byte {
+				return []byte("Example:\n\n```yaml\ntoken: ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]\n" +
+					"sops:\n  version: 3.13.3\n```\n")
+			},
+			want: []Violation{},
+		},
+		{
+			name:   "python_with_inline_sops_json_not_unreadable",
+			config: "creation_rules:\n  - age: x\n",
+			file:   "test_x.py",
+			content: func(*testing.T) []byte {
+				return []byte(`FIXTURE = {"token": "ENC[AES256_GCM,data:abc,iv:def,tag:ghi,type:str]", "sops": {"version": "3.13.3"}}` + "\n")
+			},
+			want: []Violation{},
+		},
+		{
+			name:    "sops_yaml_itself",
+			config:  "creation_rules:\n  - path_regex: '\\.yaml$'\n    age: x\n",
+			file:    ".sops.yaml",
+			content: nil,
+			want:    []Violation{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var files map[string][]byte
+			if tt.content != nil {
+				files = map[string][]byte{tt.file: tt.content(t)}
+			}
+			cfg := checkRepo(t, tt.config, files)
+
+			got, err := CheckFile(cfg, tt.file, tt.requireAll)
+
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
+// brokenYAMLDuplicateKey is an encrypted YAML file with a plaintext value
+// prepended by hand under a key that already exists: no store can load it.
+func brokenYAMLDuplicateKey(t *testing.T) []byte {
+	t.Helper()
+	data := encryptFixture(t, formats.Yaml, []byte("db:\n  host: x\n  apikey: y\n"), Options{})
+	return append([]byte("db:\n  apikey: NEW-PLAIN-VALUE\n"), data...)
+}
+
+// brokenDotenvLine is an encrypted dotenv file with a token pasted on a line
+// of its own, which sops' dotenv store rejects for its missing "=".
+func brokenDotenvLine(t *testing.T) []byte {
+	t.Helper()
+	data := encryptFixture(t, formats.Dotenv, []byte("DB_HOST=x\nDB_TOKEN=y\n"), Options{})
+	return append(data, []byte("ghp_PLAINVALUE\n")...)
+}
+
+// brokenBy encrypts plain in format and appends tail, a hand edit that
+// leaves the file unloadable.
+func brokenBy(t *testing.T, format formats.Format, plain, tail string) []byte {
+	t.Helper()
+	return append(encryptFixture(t, format, []byte(plain), Options{}), tail...)
+}
+
+func TestCheckFile_absoluteConfigPath(t *testing.T) {
+	cfg := checkRepo(t, "creation_rules:\n  - path_regex: '\\.yaml$'\n    age: x\n", nil)
+	abs, err := filepath.Abs(cfg.Path)
+	require.NoError(t, err)
+	cfg.Path = abs
+
+	got, err := CheckFile(cfg, ".sops.yaml", false)
+
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestCheckFile_configErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		config string
+	}{
+		{
+			name:   "two_options_in_rule",
+			config: "creation_rules:\n  - encrypted_regex: '^a$'\n    unencrypted_suffix: _x\n    age: x\n",
+		},
+		{
+			name:   "invalid_path_regex",
+			config: "creation_rules:\n  - path_regex: '('\n    age: x\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := checkRepo(t, tt.config, map[string][]byte{"a.yaml": []byte("x: y\n")})
+
+			_, err := CheckFile(cfg, "a.yaml", false)
+
+			var configErr *ConfigError
+			require.ErrorAs(t, err, &configErr)
+		})
+	}
+}
+
+func TestCheckFile_unwalkablePlaintextFails(t *testing.T) {
+	const content = "big: 18446744073709551615\ntoken: S3CRET\n"
+	cfg := checkRepo(t, "creation_rules:\n  - encrypted_regex: '^token$'\n    age: x\n", map[string][]byte{"values.yaml": []byte(content)})
+
+	_, err := CheckFile(cfg, "values.yaml", false)
+
+	require.ErrorIs(t, err, errUnwalkable)
+	assert.NotContains(t, err.Error(), "S3CRET")
+}
+
+func TestCheckFile_missingFileIsNotConfigError(t *testing.T) {
+	cfg := checkRepo(t, "creation_rules:\n  - path_regex: '^secrets/'\n    age: x\n", nil)
+
+	_, err := CheckFile(cfg, "secrets/missing.yaml", false)
+
+	require.Error(t, err)
+	var configErr *ConfigError
+	assert.NotErrorAs(t, err, &configErr)
+}
