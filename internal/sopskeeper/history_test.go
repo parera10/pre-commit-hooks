@@ -241,6 +241,20 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// Accepted gap: renamed once encrypted, the file has no plaintext
+			// history under its new path, and the deleted old path is
+			// encrypted at HEAD, so the identical content is not reported
+			// although its key is available.
+			name: "encrypted_then_renamed_not_seen",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commitPlain(t, git, file, plainSecrets)
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				git("commit", "-q", "-m", "encrypted")
+				git("mv", "--", file, "secrets/app.enc.yaml")
+				return historyStep{file: "secrets/app.enc.yaml"}
+			},
+		},
+		{
 			name: "hand_edited_still_compared",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)

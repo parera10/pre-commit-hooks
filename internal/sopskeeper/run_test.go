@@ -482,6 +482,57 @@ func TestRunCheckHistory(t *testing.T) {
 		assert.Equal(t, header+file+": cannot decrypt it to compare with its plaintext history (are its sops keys available?)\n", stderr)
 	})
 
+	t.Run("shallow_clone", func(t *testing.T) {
+		git := gitRepoIn(t)
+		commitPlain(t, git, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, file, plainSecrets)
+		commitPlain(t, git, file, "token: n3w\n")
+		src, err := os.Getwd()
+		require.NoError(t, err)
+		clone := filepath.Join(t.TempDir(), "clone")
+		git("clone", "-q", "--depth", "1", "file://"+src, clone)
+		t.Chdir(clone)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs the full git history (this clone is shallow): "+
+			"run git fetch --unshallow, or drop the flag\n", stderr)
+	})
+
+	t.Run("missing_objects", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, "secrets/old.yaml", plainSecrets)
+		blob := gitOutput(t, "rev-parse", "HEAD:secrets/old.yaml")
+		git("rm", "-q", "--", "secrets/old.yaml")
+		// A loose object, as a partial clone lacks it.
+		require.NoError(t, os.Remove(filepath.Join(".git", "objects", blob[:2], blob[2:])))
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs the full git history "+
+			"(objects are missing, a partial clone?): fetch them, or drop the flag\n", stderr)
+		assert.NotContains(t, stderr, "s3cret")
+	})
+
+	t.Run("git_failure", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		// The repository opens, but no index can be read.
+		index := filepath.Join(t.TempDir(), "index")
+		require.NoError(t, os.WriteFile(index, []byte("not an index"), 0o600))
+		t.Setenv("GIT_INDEX_FILE", index)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"git failed while reading history\n", stderr)
+	})
+
 	t.Run("malformed_exceptions", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
