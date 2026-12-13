@@ -205,9 +205,11 @@ history:
 `file` is the path relative to the repository root, `key` is the key path as
 printed (`a:b:c`, matched exactly) and `reason` is required and not empty. An
 entry without `key` covers every match of the file, the warning included; it is
-the only way to cover a key printed as `(unprintable key)`. An entry that
-matches nothing is not an error. A file that does not parse, an unknown field
-or an entry without `file` or `reason` makes the hook exit with code 2.
+the only way to cover a key printed as `(unprintable key)`, which stands for
+any key that cannot be printed and so is not accepted in `key`. An entry that
+matches nothing is not an error. A file that does not parse, an unknown field,
+an entry without `file` or `reason`, or a `key` with `(unprintable key)` makes
+the hook exit with code 2.
 
 #### Accepted gaps
 

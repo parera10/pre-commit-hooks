@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -56,6 +57,12 @@ func LoadExceptions(filePath string) (Exceptions, error) {
 		}
 		if strings.TrimSpace(a.Reason) == "" {
 			return Exceptions{}, fmt.Errorf("%s: entry %d: reason is required", exceptionsFile, i+1)
+		}
+		// The placeholder stands for every key that cannot be printed, so it
+		// would accept matches nobody has seen.
+		if slices.Contains(strings.Split(a.Key, ":"), unprintableKey) {
+			return Exceptions{}, fmt.Errorf("%s: entry %d: key %q is not a key path; "+
+				"leave key out to cover the whole file", exceptionsFile, i+1, a.Key)
 		}
 	}
 	return Exceptions{allow: doc.History.Allow}, nil

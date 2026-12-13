@@ -54,6 +54,18 @@ func TestLoadExceptions(t *testing.T) {
 			want:    ".sops-keeper.yaml: entry 2: reason is required",
 		},
 		{
+			name:    "unprintable key",
+			content: "history:\n  allow:\n    - file: a.yaml\n      key: (unprintable key)\n      reason: r\n",
+			want: `.sops-keeper.yaml: entry 1: key "(unprintable key)" is not a key path; ` +
+				"leave key out to cover the whole file",
+		},
+		{
+			name:    "unprintable key segment",
+			content: "history:\n  allow:\n    - file: a.yaml\n      reason: r\n    - file: a.ini\n      key: s:(unprintable key)\n      reason: r\n",
+			want: `.sops-keeper.yaml: entry 2: key "s:(unprintable key)" is not a key path; ` +
+				"leave key out to cover the whole file",
+		},
+		{
 			name:    "invalid yaml",
 			content: "history: [unclosed\n",
 			want:    ".sops-keeper.yaml: ",
