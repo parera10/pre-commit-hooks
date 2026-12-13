@@ -23,18 +23,44 @@ var (
 	errGit = errors.New("sopskeeper: git command failed")
 )
 
-// zeroBlob is the hash git prints for the absent side of a deletion.
-const zeroBlob = "0000000000000000000000000000000000000000"
+// gitlinkMode is the mode of a submodule entry. Its object is a commit of
+// another repository, never a file of this one.
+const gitlinkMode = "160000"
+
+// gitError is a failed git command. It reads as errGit and keeps only the
+// exit status: the stderr of git is dropped on purpose.
+type gitError struct {
+	// status is the exit status, or -1 if git did not run or exit.
+	status int
+}
+
+func (e *gitError) Error() string { return errGit.Error() }
+func (e *gitError) Unwrap() error { return errGit }
+
+// isNullID reports whether id is the all-zero id git prints for the absent
+// side of a change. Its length depends on the hash of the repository (40 for
+// SHA-1, 64 for SHA-256).
+func isNullID(id string) bool {
+	return strings.Trim(id, "0") == ""
+}
 
 // gitRepo runs git in the working directory.
 type gitRepo struct {
 	env []string
+	// trace, when set, sees the stdin and arguments of every command before
+	// it runs. Only tests set it.
+	trace func(stdin []byte, args []string)
 }
 
 // blobVersion is one version of a file: the blob and the newest commit that
 // holds it. Both are full hashes.
 type blobVersion struct {
 	Blob, Commit string
+}
+
+// stagedDeletion is a file the index deletes and its blob at HEAD.
+type stagedDeletion struct {
+	Path, Blob string
 }
 
 // openGitRepo checks the working directory is a work tree with full history.
@@ -64,6 +90,9 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
 	}, args...)
+	if g.trace != nil {
+		g.trace(stdin, args)
+	}
 	cmd := exec.Command("git", full...)
 	cmd.Env = g.env
 	if stdin != nil {
@@ -72,15 +101,20 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return nil, errGit
+		status := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			status = exitErr.ExitCode()
+		}
+		return nil, &gitError{status: status}
 	}
 	return stdout.Bytes(), nil
 }
 
 // pathVersions lists the versions of path in every ref, newest first, one per
-// blob (with its newest commit). Merge commits count (-m): a conflict
-// resolved by hand yields a blob no other commit holds. Deletions are skipped. A repository without
-// commits has none.
+// blob (with its newest commit). Merge commits count (-m): a conflict resolved
+// by hand yields a blob no other commit holds. Deletions and submodule entries
+// are skipped. A repository without commits has none.
 func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
 	out, err := g.run(nil, "log", "--all", "-m", "--no-renames", "--no-abbrev",
 		"--format=commit %H", "--raw", "--", path)
@@ -104,8 +138,8 @@ func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
 		if len(fields) < 5 || commit == "" {
 			return nil, errGit
 		}
-		blob := fields[3]
-		if blob == zeroBlob || seen[blob] {
+		mode, blob := fields[1], fields[3]
+		if mode == gitlinkMode || isNullID(blob) || seen[blob] {
 			continue
 		}
 		seen[blob] = true
@@ -154,11 +188,16 @@ func (g *gitRepo) readBlobs(blobs []string) (map[string][]byte, error) {
 }
 
 // headBlob returns the blob of path at HEAD. Without HEAD or without the path
-// it is not ok, and not an error.
+// it is not ok, and not an error: rev-parse --verify --quiet exits with 1 only
+// for those. Any other failure is an error.
 func (g *gitRepo) headBlob(path string) (string, bool, error) {
 	out, err := g.run(nil, "rev-parse", "--verify", "--quiet", "HEAD:./"+path)
+	var gitErr *gitError
+	if errors.As(err, &gitErr) && gitErr.status == 1 {
+		return "", false, nil
+	}
 	if err != nil {
-		return "", false, nil //nolint:nilerr // rev-parse --quiet fails for "not there"
+		return "", false, err
 	}
 	blob := strings.TrimSpace(string(out))
 	if blob == "" {
@@ -167,17 +206,33 @@ func (g *gitRepo) headBlob(path string) (string, bool, error) {
 	return blob, true, nil
 }
 
-// stagedDeletions lists the paths the index deletes relative to HEAD.
-func (g *gitRepo) stagedDeletions() ([]string, error) {
-	out, err := g.run(nil, "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=D")
+// stagedDeletions lists the files the index deletes relative to HEAD, with
+// their blob at HEAD, in one command. A removed submodule is skipped: its
+// object is a commit of another repository.
+func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
+	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=D")
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for name := range strings.SplitSeq(string(out), "\x00") {
-		if name != "" {
-			names = append(names, name)
+	// Each entry is ":<old mode> <new mode> <old id> <new id> <status>", then
+	// the path, each ended by a NUL.
+	parts := strings.Split(string(out), "\x00")
+	var deletions []stagedDeletion
+	for len(parts) >= 2 {
+		meta, path := parts[0], parts[1]
+		parts = parts[2:]
+		fields := strings.Fields(strings.TrimPrefix(meta, ":"))
+		if !strings.HasPrefix(meta, ":") || len(fields) != 5 || path == "" {
+			return nil, errGit
 		}
+		mode, blob := fields[0], fields[2]
+		if mode == gitlinkMode || isNullID(blob) {
+			continue
+		}
+		deletions = append(deletions, stagedDeletion{Path: path, Blob: blob})
 	}
-	return names, nil
+	if len(parts) != 1 || parts[0] != "" {
+		return nil, errGit
+	}
+	return deletions, nil
 }

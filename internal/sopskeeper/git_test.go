@@ -14,8 +14,9 @@ import (
 
 // gitRepoIn makes a temporary repository the working directory, isolated from
 // the git configuration of the machine, and returns a runner of git commands
-// that fails the test on error. Commits are never signed.
-func gitRepoIn(t *testing.T) func(args ...string) {
+// that fails the test on error. Commits are never signed. initArgs are added
+// to git init.
+func gitRepoIn(t *testing.T, initArgs ...string) func(args ...string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -31,8 +32,14 @@ func gitRepoIn(t *testing.T) func(args ...string) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
-	run("init", "-q", "-b", "main")
+	run(append([]string{"init", "-q", "-b", "main"}, initArgs...)...)
 	return run
+}
+
+// addGitlink stages a submodule entry at path that points to a commit of
+// another repository, as a submodule does, without cloning one.
+func addGitlink(git func(...string), path string) {
+	git("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+","+path)
 }
 
 func gitOutput(t *testing.T, args ...string) string {
@@ -194,6 +201,69 @@ func TestGitRepo(t *testing.T) {
 		assert.False(t, ok)
 	})
 
+	t.Run("head_blob_git_failure", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, "a.yaml", "v1")
+		git("add", "a.yaml")
+		git("commit", "-q", "-m", "v1")
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		repo.env = append(repo.env, "GIT_DIR=/nonexistent/secret-path")
+		_, ok, err := repo.headBlob("a.yaml")
+		require.ErrorIs(t, err, errGit)
+		assert.False(t, ok)
+	})
+
+	t.Run("path_once_a_submodule", func(t *testing.T) {
+		git := gitRepoIn(t)
+		addGitlink(git, "lib")
+		git("commit", "-q", "-m", "submodule")
+		git("rm", "-q", "--cached", "lib")
+		git("commit", "-q", "-m", "no submodule")
+		writeFile(t, "lib", "a file now")
+		git("add", "lib")
+		git("commit", "-q", "-m", "file")
+
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		versions, err := repo.pathVersions("lib")
+		require.NoError(t, err)
+		require.Len(t, versions, 1)
+		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:lib"), versions[0].Blob)
+	})
+
+	t.Run("sha256_repository", func(t *testing.T) {
+		if err := exec.Command("git", "init", "-q", "--object-format=sha256", t.TempDir()).Run(); err != nil {
+			t.Skip("this git does not support SHA-256 repositories")
+		}
+		git := gitRepoIn(t, "--object-format=sha256")
+		writeFile(t, "a.yaml", "v1")
+		git("add", "a.yaml")
+		git("commit", "-q", "-m", "v1")
+		blob := gitOutput(t, "rev-parse", "HEAD:a.yaml")
+		require.Len(t, blob, 64)
+		git("rm", "-q", "a.yaml")
+		git("commit", "-q", "-m", "delete")
+		writeFile(t, "b.yaml", "b")
+		git("add", "b.yaml")
+		git("commit", "-q", "-m", "b")
+		bBlob := gitOutput(t, "rev-parse", "HEAD:b.yaml")
+		git("rm", "-q", "b.yaml")
+
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		versions, err := repo.pathVersions("a.yaml")
+		require.NoError(t, err)
+		require.Len(t, versions, 1)
+		assert.Equal(t, blob, versions[0].Blob)
+		contents, err := repo.readBlobs([]string{blob})
+		require.NoError(t, err)
+		assert.Equal(t, []byte("v1"), contents[blob])
+		deletions, err := repo.stagedDeletions()
+		require.NoError(t, err)
+		assert.Equal(t, []stagedDeletion{{Path: "b.yaml", Blob: bBlob}}, deletions)
+	})
+
 	t.Run("missing_object", func(t *testing.T) {
 		gitRepoIn(t)
 		repo, err := openGitRepo()
@@ -208,13 +278,19 @@ func TestGitRepo(t *testing.T) {
 		writeFile(t, "é.yaml", "b")
 		writeFile(t, "keep.yaml", "c")
 		git("add", ".")
+		addGitlink(git, "lib")
 		git("commit", "-q", "-m", "files")
+		want := []stagedDeletion{
+			{Path: "old secrets.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:old secrets.yaml")},
+			{Path: "é.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:é.yaml")},
+		}
 		git("rm", "-q", "old secrets.yaml", "é.yaml")
+		git("rm", "-q", "--cached", "lib")
 		repo, err := openGitRepo()
 		require.NoError(t, err)
-		names, err := repo.stagedDeletions()
+		deletions, err := repo.stagedDeletions()
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"old secrets.yaml", "é.yaml"}, names)
+		assert.ElementsMatch(t, want, deletions) // the submodule is skipped
 	})
 
 	t.Run("alternate_index", func(t *testing.T) {
@@ -231,15 +307,15 @@ func TestGitRepo(t *testing.T) {
 		t.Setenv("GIT_INDEX_FILE", filepath.Join(".git", "index"))
 		repo, err := openGitRepo()
 		require.NoError(t, err)
-		names, err := repo.stagedDeletions()
+		deletions, err := repo.stagedDeletions()
 		require.NoError(t, err)
-		assert.Empty(t, names)
+		assert.Empty(t, deletions)
 		t.Setenv("GIT_INDEX_FILE", alt)
 		repo, err = openGitRepo()
 		require.NoError(t, err)
-		names, err = repo.stagedDeletions()
+		deletions, err = repo.stagedDeletions()
 		require.NoError(t, err)
-		assert.Equal(t, []string{"a.yaml"}, names)
+		assert.Equal(t, []stagedDeletion{{Path: "a.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:a.yaml")}}, deletions)
 	})
 
 	t.Run("signature_config", func(t *testing.T) {

@@ -1,6 +1,8 @@
 package sopskeeper
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
@@ -200,6 +202,22 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// A removed submodule is no file: it names a commit of another
+			// repository, so it is neither read nor an error, with or without
+			// a rule for its path.
+			name: "deleted_submodules_skipped",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				addGitlink(git, "vendor/lib")
+				addGitlink(git, "secrets/lib")
+				commit := commitPlain(t, git, file, plainSecrets)
+				git("rm", "-q", "--cached", "vendor/lib", "secrets/lib")
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				return historyStep{file: file, violations: []Violation{
+					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				}}
+			},
+		},
+		{
 			// README.md is binary to sops, as the encrypted file, and holds its
 			// content; the catch-all rule does not require encrypting it.
 			name:       "deleted_unrelated_readme",
@@ -310,4 +328,47 @@ func TestHistoryChecker(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeletedCandidatesBatchRead checks that staged deletions cost a fixed
+// number of git commands, however many there are: those without a rule are
+// ruled out by their path alone, and the HEAD versions of the rest are read
+// with a single cat-file.
+func TestDeletedCandidatesBatchRead(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", onlySecrets)
+	var ruled []string
+	for i := range 5 {
+		writeFile(t, fmt.Sprintf("docs/%d.md", i), "notes\n")
+		path := fmt.Sprintf("secrets/%d.yaml", i)
+		writeFile(t, path, string(encryptFixture(t, formats.Yaml, []byte("token: x\n"), Options{})))
+		ruled = append(ruled, path)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "files")
+	heads := make([]string, len(ruled))
+	for i, path := range ruled {
+		heads[i] = gitOutput(t, "rev-parse", "HEAD:"+path)
+	}
+	git("rm", "-q", "-r", "docs", "secrets")
+
+	cfg, err := LoadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	var commands []string
+	var catFileInput string
+	repo.trace = func(stdin []byte, args []string) {
+		commands = append(commands, args[0])
+		if args[0] == "cat-file" {
+			catFileInput = string(stdin)
+		}
+	}
+
+	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
+
+	require.NoError(t, err)
+	assert.Empty(t, candidates) // every HEAD version is encrypted
+	assert.Equal(t, []string{"diff", "cat-file"}, commands)
+	assert.ElementsMatch(t, heads, strings.Fields(catFileInput))
 }

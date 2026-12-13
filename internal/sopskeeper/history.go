@@ -46,13 +46,9 @@ func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exception
 // binary). The file is decrypted only when there is at least one and the
 // exceptions do not cover the whole file. Matches they cover are dropped.
 func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
-	skip, err := neverChecked(h.cfg, file)
-	if err != nil || skip {
-		return nil, nil, err
-	}
-	rule, err := h.cfg.RuleFor(file)
+	rule, err := ruleOf(h.cfg, file)
 	if err != nil {
-		return nil, nil, &ConfigError{Err: err}
+		return nil, nil, err
 	}
 	// An entry without key covers every match and the warning: nothing could
 	// be reported, so the file is not decrypted.
@@ -194,55 +190,72 @@ func (h *historyChecker) deletedCandidates() ([]deletedCandidate, error) {
 }
 
 func (h *historyChecker) findDeletedCandidates() ([]deletedCandidate, error) {
-	paths, err := h.repo.stagedDeletions()
+	deletions, err := h.repo.stagedDeletions()
+	if err != nil {
+		return nil, err
+	}
+	// The path rules most deletions out; the HEAD versions of the others are
+	// read together, so the cost does not grow with the number of deletions.
+	var ruled []stagedDeletion
+	var rules []*Rule
+	for _, d := range deletions {
+		rule, err := ruleOf(h.cfg, d.Path)
+		if err != nil {
+			return nil, err
+		}
+		if rule != nil {
+			ruled = append(ruled, d)
+			rules = append(rules, rule)
+		}
+	}
+	blobs := make([]string, len(ruled))
+	for i, d := range ruled {
+		blobs[i] = d.Blob
+	}
+	contents, err := h.repo.readBlobs(blobs)
 	if err != nil {
 		return nil, err
 	}
 	var candidates []deletedCandidate
-	for _, path := range paths {
-		blob, ok, err := h.repo.headBlob(path)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		contents, err := h.repo.readBlobs([]string{blob})
-		if err != nil {
-			return nil, err
-		}
-		required, err := requiresEncryption(h.cfg, path, contents[blob], h.requireAll)
+	for i, d := range ruled {
+		required, err := requiresEncryption(d.Path, contents[d.Blob], rules[i], h.requireAll)
 		if err != nil {
 			return nil, err
 		}
 		if !required {
 			continue
 		}
-		versions, err := h.plainVersions(path)
+		versions, err := h.plainVersions(d.Path)
 		if err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, deletedCandidate{
-			structured: IsStructured(formats.FormatForPath(path)),
+			structured: IsStructured(formats.FormatForPath(d.Path)),
 			versions:   versions,
 		})
 	}
 	return candidates, nil
 }
 
-// requiresEncryption reports whether the existing checks would report data,
-// as the content of path, as NotEncrypted or ContainsSecret: path has a rule,
-// is not a file the hook never checks, and data is plaintext.
-func requiresEncryption(cfg *Config, path string, data []byte, requireAll bool) (bool, error) {
+// ruleOf returns the rule of path, or nil when it has none or is a file the
+// hook never checks. It only looks at the path.
+func ruleOf(cfg *Config, path string) (*Rule, error) {
 	skip, err := neverChecked(cfg, path)
 	if err != nil || skip {
-		return false, err
+		return nil, err
 	}
 	rule, err := cfg.RuleFor(path)
 	if err != nil {
-		return false, &ConfigError{Err: err}
+		return nil, &ConfigError{Err: err}
 	}
-	if rule == nil || !isPlaintext(path, data) {
+	return rule, nil
+}
+
+// requiresEncryption reports whether the existing checks would report data,
+// as the content of path under rule, as NotEncrypted or ContainsSecret: data
+// is plaintext and rule requires encrypting it.
+func requiresEncryption(path string, data []byte, rule *Rule, requireAll bool) (bool, error) {
+	if !isPlaintext(path, data) {
 		return false, nil
 	}
 	if err := rule.Options.Validate(); err != nil {
