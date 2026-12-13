@@ -103,6 +103,17 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			name: "root_commit_whatever_show_root_says",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				git("config", "log.showRoot", "false")
+				commit := commitPlain(t, git, file, plainSecrets)
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				return historyStep{file: file, violations: []Violation{
+					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				}}
+			},
+		},
+		{
 			name: "whole_changed_warns_on_transition",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)

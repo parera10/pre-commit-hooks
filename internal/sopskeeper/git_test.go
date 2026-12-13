@@ -333,6 +333,20 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:a.yaml"), versions[0].Blob)
 	})
 
+	t.Run("show_root_config", func(t *testing.T) {
+		git := gitRepoIn(t)
+		git("config", "log.showRoot", "false")
+		writeFile(t, "a.yaml", "v1")
+		git("add", "a.yaml")
+		git("commit", "-q", "-m", "root")
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		versions, err := repo.pathVersions("a.yaml")
+		require.NoError(t, err)
+		require.Len(t, versions, 1)
+		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:a.yaml"), versions[0].Blob)
+	})
+
 	t.Run("errors_never_carry_git_output", func(t *testing.T) {
 		gitRepoIn(t)
 		repo, err := openGitRepo()

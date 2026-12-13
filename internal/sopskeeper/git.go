@@ -80,7 +80,8 @@ func openGitRepo() (*gitRepo, error) {
 }
 
 // run is the only place git is executed. The options make the parsing
-// independent of the configuration of the user. The environment is kept as it
+// independent of the configuration of the user (log.showRoot=false hides the
+// diff of root commits, so a leak that only lives there would go unseen). The environment is kept as it
 // is: pre-commit and `git commit <paths>` select the index with GIT_INDEX_FILE.
 func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{
@@ -89,6 +90,7 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 		"-c", "log.showSignature=false",
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
+		"-c", "log.showRoot=true",
 	}, args...)
 	if g.trace != nil {
 		g.trace(stdin, args)
