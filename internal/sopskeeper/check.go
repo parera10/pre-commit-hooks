@@ -28,6 +28,12 @@ const (
 	ContainsSecret
 	// Unreadable is a file with sops' marks that no sops store can load.
 	Unreadable
+	// LeakedValue is an encrypted value or comment that a plaintext version
+	// in git history already held.
+	LeakedValue
+	// LeakedContent is a file encrypted as a whole that is identical to a
+	// plaintext version in git history.
+	LeakedContent
 )
 
 // errUnwalkable replaces the errors of sops' stores and tree walk, which can
@@ -39,7 +45,11 @@ type Violation struct {
 	File    string
 	Kind    Kind
 	Rule    int     // 1-based index of the creation rule
-	Finding Finding // zero for NotEncrypted
+	Finding Finding // zero for NotEncrypted and LeakedContent
+	// Commit is the short commit of the plaintext version, for the Leaked kinds.
+	Commit string
+	// Source is the path of the plaintext version, empty when it is File.
+	Source string
 }
 
 // ConfigError is a problem with .sops.yaml, not with the checked file.
