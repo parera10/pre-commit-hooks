@@ -1,6 +1,7 @@
 package sopskeeper
 
 import (
+	"os"
 	"testing"
 
 	"filippo.io/age"
@@ -17,6 +18,15 @@ import (
 // encryptFixture encrypts plain with sops and a throwaway age key generated
 // for the call, so no key material lives in the repository.
 func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts Options) []byte {
+	t.Helper()
+
+	out, _ := encryptFixtureKey(t, format, plain, opts)
+	return out
+}
+
+// encryptFixtureKey is encryptFixture that also returns the age identity
+// (the secret key) that decrypts the result.
+func encryptFixtureKey(t *testing.T, format formats.Format, plain []byte, opts Options) ([]byte, string) {
 	t.Helper()
 
 	identity, err := age.GenerateHybridIdentity()
@@ -49,7 +59,29 @@ func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts Opti
 
 	out, err := store.EmitEncryptedFile(tree)
 	require.NoError(t, err)
-	return out
+	return out, identity.String()
+}
+
+// useSopsKey makes sops find only identity for the test: the home and config
+// directories are temporary, so no key of the developer (age keys file, ssh
+// keys) can be picked up, and the age variables that point elsewhere are
+// unset. An empty identity leaves sops with no key at all.
+func useSopsKey(t *testing.T, identity string) {
+	t.Helper()
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, name := range []string{
+		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD",
+		"SOPS_AGE_SSH_PRIVATE_KEY_FILE", "SOPS_AGE_SSH_PRIVATE_KEY_CMD",
+	} {
+		// t.Setenv first so the original value is restored after the test.
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+	if identity != "" {
+		t.Setenv("SOPS_AGE_KEY", identity)
+	}
 }
 
 func TestEncryptFixture(t *testing.T) {

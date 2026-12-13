@@ -1,0 +1,106 @@
+package sopskeeper
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/getsops/sops/v3"
+	"github.com/getsops/sops/v3/aes"
+	"github.com/getsops/sops/v3/cmd/sops/formats"
+	"github.com/getsops/sops/v3/keyservice"
+)
+
+// errCannotDecrypt is returned when the file cannot be decrypted with the
+// keys of whoever runs the hook. It stands alone: sops' own error can quote
+// values or comments, so it is never wrapped.
+var errCannotDecrypt = errors.New("cannot decrypt it")
+
+// secretItem is a value or comment that was encrypted in the file, decrypted.
+type secretItem struct {
+	// Path is the printable key path (see printablePaths).
+	Path    string
+	Comment bool
+	// Value is the decrypted text. It must never be printed or logged.
+	Value string
+}
+
+// decryptedFile is a sops file decrypted in memory.
+type decryptedFile struct {
+	Format formats.Format
+	// Whole is set when sops encrypts every value of the file: a binary file,
+	// or one whose metadata selects nothing.
+	Whole bool
+	// Branches holds the decrypted tree.
+	Branches sops.TreeBranches
+	// Secrets holds the items that were ENC[...] in the file, in walk order.
+	Secrets []secretItem
+}
+
+// collectingCipher decrypts with sops' AES cipher and records what it
+// decrypts. A value that is not ENC[AES256_GCM,...] (hand-edited, or left in
+// the clear by a partial encryption) passes through as plaintext, as it does
+// in sops.
+type collectingCipher struct {
+	inner sops.Cipher
+	// paths maps the key paths sops passes, joined and without the trailing
+	// ":", to the paths that can be printed.
+	paths   map[string]string
+	secrets []secretItem
+}
+
+// Decrypt implements sops.Cipher.
+func (c *collectingCipher) Decrypt(ciphertext string, key []byte, additionalData string) (any, error) {
+	match := encryptedValue.FindStringSubmatch(ciphertext)
+	if match == nil {
+		return ciphertext, nil
+	}
+	plaintext, err := c.inner.Decrypt(ciphertext, key, additionalData)
+	if err != nil {
+		return nil, err
+	}
+
+	path, known := c.paths[strings.TrimSuffix(additionalData, ":")]
+	if !known {
+		path = unprintableKey
+	}
+	item := secretItem{Path: path, Value: fmt.Sprint(plaintext)}
+	if comment, isComment := plaintext.(sops.Comment); isComment {
+		item.Comment = true
+		item.Value = comment.Value
+	}
+	c.secrets = append(c.secrets, item)
+	return plaintext, nil
+}
+
+// Encrypt always fails: the collector only observes decryption.
+func (c *collectingCipher) Encrypt(any, []byte, string) (string, error) {
+	return "", errors.New("sopskeeper: the collecting cipher cannot encrypt")
+}
+
+// decryptFile decrypts loaded in memory with the keys of whoever runs the hook
+// (sops' local key service: age, PGP, KMS...). The MAC is not checked: the
+// hook only needs the values. Any failure is errCannotDecrypt with the file
+// name and nothing else.
+func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
+	fail := fmt.Errorf("%s: %w", file, errCannotDecrypt)
+
+	paths := printablePaths(loaded.Tree.Branches, loaded.Format)
+	key, err := loaded.Tree.Metadata.GetDataKeyWithKeyServices(
+		[]keyservice.KeyServiceClient{keyservice.NewLocalClient()}, nil)
+	if err != nil {
+		return decryptedFile{}, fail
+	}
+
+	cipher := &collectingCipher{inner: aes.NewCipher(), paths: paths}
+	if _, err := loaded.Tree.Decrypt(key, cipher); err != nil {
+		return decryptedFile{}, fail
+	}
+
+	return decryptedFile{
+		Format:   loaded.Format,
+		Whole:    !IsStructured(loaded.Format) || !OptionsFromMetadata(loaded.Tree.Metadata).SelectsWhatToEncrypt(),
+		Branches: loaded.Tree.Branches,
+		Secrets:  cipher.secrets,
+	}, nil
+}
