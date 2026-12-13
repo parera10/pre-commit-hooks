@@ -59,6 +59,7 @@ func openGitRepo() (*gitRepo, error) {
 func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{
 		"--no-pager",
+		"--literal-pathspecs",
 		"-c", "log.showSignature=false",
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
@@ -77,10 +78,11 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 }
 
 // pathVersions lists the versions of path in every ref, newest first, one per
-// blob (with its newest commit). Deletions are skipped. A repository without
+// blob (with its newest commit). Merge commits count (-m): a conflict
+// resolved by hand yields a blob no other commit holds. Deletions are skipped. A repository without
 // commits has none.
 func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
-	out, err := g.run(nil, "log", "--all", "--no-renames", "--no-abbrev",
+	out, err := g.run(nil, "log", "--all", "-m", "--no-renames", "--no-abbrev",
 		"--format=commit %H", "--raw", "--", path)
 	if err != nil {
 		return nil, err

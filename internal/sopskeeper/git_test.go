@@ -119,6 +119,53 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:a.yaml"), versions[0].Blob)
 	})
 
+	t.Run("merge_resolved_blob", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, "a.yaml", "base")
+		git("add", "a.yaml")
+		git("commit", "-q", "-m", "base")
+		git("checkout", "-q", "-b", "o")
+		writeFile(t, "a.yaml", "from o")
+		git("commit", "-q", "-am", "o")
+		git("checkout", "-q", "main")
+		writeFile(t, "a.yaml", "from main")
+		git("commit", "-q", "-am", "main")
+		cmd := exec.Command("git", "merge", "-q", "--no-commit", "o")
+		_ = cmd.Run() // conflicts on purpose
+		writeFile(t, "a.yaml", "resolved by hand")
+		git("add", "a.yaml")
+		git("commit", "-q", "-m", "merge")
+		mergeCommit := gitOutput(t, "rev-parse", "HEAD")
+		resolved := gitOutput(t, "rev-parse", "HEAD:a.yaml")
+
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		versions, err := repo.pathVersions("a.yaml")
+		require.NoError(t, err)
+		assert.Contains(t, versions, blobVersion{Blob: resolved, Commit: mergeCommit})
+		assert.Len(t, versions, 4)
+	})
+
+	t.Run("literal_path", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, "*.yaml", "star")
+		writeFile(t, "a.yaml", "plain")
+		git("add", "--", "*.yaml", "a.yaml")
+		git("commit", "-q", "-m", "files")
+		star := gitOutput(t, "rev-parse", "HEAD:./*.yaml")
+
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		versions, err := repo.pathVersions("*.yaml")
+		require.NoError(t, err)
+		require.Len(t, versions, 1)
+		assert.Equal(t, star, versions[0].Blob)
+		blob, ok, err := repo.headBlob("*.yaml")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, star, blob)
+	})
+
 	t.Run("no_commits", func(t *testing.T) {
 		gitRepoIn(t)
 		repo, err := openGitRepo()
