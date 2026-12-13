@@ -406,6 +406,95 @@ func TestDescribeError(t *testing.T) {
 	}
 }
 
+// runHere runs the command in the current directory, which the test has
+// already prepared, and returns the exit code and what it wrote.
+func runHere(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	old := auditConfigPath
+	t.Cleanup(func() { auditConfigPath = old })
+	auditConfigPath = filepath.Join(t.TempDir(), "no-audit.yaml")
+
+	var stderr bytes.Buffer
+	code := Run(args, &stderr, func(string) string { return "" })
+	return code, stderr.String()
+}
+
+func TestRunCheckHistory(t *testing.T) {
+	const file = "secrets/app.yaml"
+	const header = "sops-keeper: "
+
+	t.Run("flag_off_never_runs_git", func(t *testing.T) {
+		code, stderr := runIn(t, runSecretsRule, map[string][]byte{"a.yaml": []byte("token: x\n")}, nil, "a.yaml")
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("not_a_repository", func(t *testing.T) {
+		code, stderr := runIn(t, runSecretsRule, nil, nil, "--check-history", "a.yaml")
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs a git repository\n", stderr)
+	})
+
+	t.Run("no_config_exits_before_git", func(t *testing.T) {
+		code, stderr := runIn(t, "", nil, nil, "--check-history", "a.yaml")
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("leaked_value", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^token$'\n")
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{EncryptedRegex: "^token$"})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, file+": value at token is the same as in a plaintext version in git history (commit "+commit+")\n"+
+			"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)\n", stderr)
+		assert.NotContains(t, stderr, "s3cret")
+	})
+
+	t.Run("warning_exits_zero", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 0, code)
+		assert.Equal(t, header+"warning: "+file+" was in plaintext in git history (commit "+commit+").\n"+
+			"  Its content changed, but a credential it held may be unchanged:\n"+
+			"  make sure none of them is still active, or rotate them.\n", stderr)
+	})
+
+	t.Run("missing_key", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		useSopsKey(t, "")
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+file+": cannot decrypt it to compare with its plaintext history (are its sops keys available?)\n", stderr)
+	})
+
+	t.Run("malformed_exceptions", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		writeFile(t, exceptionsFile, "history: [\n")
+		commitPlain(t, git, file, plainSecrets)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Contains(t, stderr, header+exceptionsFile+": ")
+	})
+}
+
 func TestParseArgs(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -422,6 +511,16 @@ func TestParseArgs(t *testing.T) {
 			name: "flags_then_files",
 			args: []string{"--require-all", "--config", "c.yaml", "a.yaml"},
 			want: cliArgs{requireAll: true, config: "c.yaml", files: []string{"a.yaml"}},
+		},
+		{
+			name: "check_history_alone",
+			args: []string{"--check-history", "a.yaml"},
+			want: cliArgs{checkHistory: true, files: []string{"a.yaml"}},
+		},
+		{
+			name: "check_history_with_other_flags",
+			args: []string{"--require-all", "--check-history", "--config=c.yaml", "a.yaml"},
+			want: cliArgs{requireAll: true, checkHistory: true, config: "c.yaml", files: []string{"a.yaml"}},
 		},
 		{
 			name: "config_with_equals",
