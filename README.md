@@ -53,14 +53,16 @@ in plaintext (it decrypts with your sops keys, read the
 | `--check-history` | Compare each encrypted file with its plaintext versions in git history. **Decrypts in memory with your sops keys** |
 | `--config <path>` | Path to `.sops.yaml`, like `sops --config`. `SOPS_CONFIG` is honoured too |
 
-The three flags combine freely. Only these flags are read, before the first file name; everything else
-is a file name (pre-commit passes the staged files), even one that starts with
-`-`, and `--` ends the flags. To skip files use the standard `exclude:` of
-pre-commit; the files of git and pre-commit are never checked: the `.sops.yaml` in use,
-`.sops-keeper.yaml`, `.pre-commit-config.yaml`, `.gitmodules`, `.mailmap` and
+The three flags combine freely. Only these flags are read, before the first
+file name; everything else is a file name (pre-commit passes the staged
+files), even one that starts with `-`, and `--` ends the flags. To skip files
+use the standard `exclude:` of pre-commit; the files of git and pre-commit are
+never checked: the `.sops.yaml` in use, `.sops-keeper.yaml`,
+`.pre-commit-config.yaml`, `.gitmodules`, `.mailmap` and
 `.git-blame-ignore-revs` (only at the repository root) and `.gitignore` and
-`.gitattributes` (in any directory). If no `.sops.yaml` is found (searched upwards, as sops does) or it has
-no `creation_rules`, the hook succeeds without reading any file.
+`.gitattributes` (in any directory). If no `.sops.yaml` is found (searched
+upwards, as sops does) or it has no `creation_rules`, the hook succeeds
+without reading any file.
 
 Like sops run from the repository root, the hook uses a single
 configuration: the `.sops.yaml` found from the root (searched upwards), or
@@ -211,6 +213,11 @@ matches nothing is not an error. A file that does not parse, an unknown field,
 an entry without `file` or `reason`, or a `key` with `(unprintable key)` makes
 the hook exit with code 2.
 
+The file is read from the working tree at the repository root. pre-commit
+stashes the unstaged changes of tracked files before it runs, but an
+untracked `.sops-keeper.yaml` still counts on the machine that has it: commit
+the file so its exceptions apply to everyone.
+
 #### Accepted gaps
 
 The hook does not see:
@@ -219,6 +226,10 @@ The hook does not see:
   plaintext history, and the deleted old path was already encrypted);
 - a plaintext file deleted in one commit and its encrypted version added under
   another name in a later one;
+- values left in the clear in an earlier encrypted version of the file: only
+  plaintext versions are compared, so if an older rule left a value
+  unencrypted (`encrypted_regex: ^token$` with an `apikey` next to it) and a
+  stricter rule later encrypts the same value, it is not reported;
 - a commit made with `--no-verify`.
 
 It also does not rewrite history, does not prove that a rotated credential was
@@ -231,6 +242,11 @@ The hook never downloads missing objects. In a shallow clone, or a partial
 clone that lacks a blob it needs, the result could not be trusted, so it exits
 with code 2 and asks you to fetch the full history (`git fetch --unshallow`)
 or to drop the flag.
+
+`--check-history` needs git 2.44 or later for this: the hook stops downloads
+with `GIT_NO_LAZY_FETCH`, which older git ignores, so with an older git a
+partial clone may download the missing objects from its remote instead of
+failing.
 
 #### Keys that prompt
 

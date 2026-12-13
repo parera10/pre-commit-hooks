@@ -104,9 +104,10 @@ type cliArgs struct {
 	files        []string
 }
 
-// parseArgs reads --require-all, --check-history, --config <path>, --config=<path> and -- up
-// to the first other argument, which starts the files. Only those flags are
-// known, so a staged file whose name starts with "-" is never taken for one.
+// parseArgs reads --require-all, --check-history, --config <path>,
+// --config=<path> and -- up to the first other argument, which starts the
+// files. Only those flags are known, so a staged file whose name starts with
+// "-" is never taken for one.
 func parseArgs(args []string) (cliArgs, error) {
 	var cli cliArgs
 	for i := 0; i < len(args); i++ {
