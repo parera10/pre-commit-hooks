@@ -220,6 +220,39 @@ func TestRun(t *testing.T) {
 		)
 	})
 
+	t.Run("never_checked_files", func(t *testing.T) {
+		tests := []struct {
+			file string
+			pass bool
+		}{
+			{".sops-keeper.yaml", true},
+			{".pre-commit-config.yaml", true},
+			{".gitmodules", true},
+			{".mailmap", true},
+			{".git-blame-ignore-revs", true},
+			{".gitignore", true},
+			{".gitattributes", true},
+			{"sub/.gitignore", true},
+			{"sub/.gitattributes", true},
+			{"sub/.pre-commit-config.yaml", false},
+			{"sub/.sops-keeper.yaml", false},
+			{"sub/.gitmodules", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.file, func(t *testing.T) {
+				files := map[string][]byte{tt.file: []byte("a: b\n")}
+				code, stderr := runIn(t, runCatchAll, files, nil, "--require-all", tt.file)
+				if tt.pass {
+					assert.Equal(t, 0, code)
+					assert.Empty(t, stderr)
+					return
+				}
+				assert.Equal(t, 1, code)
+				assert.Contains(t, stderr, "file is not encrypted")
+			})
+		}
+	})
+
 	t.Run("unreadable_encrypted_does_not_print_value", func(t *testing.T) {
 		files := map[string][]byte{"app.env": brokenDotenvLine(t)}
 		code, stderr := runIn(t, runCatchAll, files, nil, "app.env")
@@ -373,6 +406,146 @@ func TestDescribeError(t *testing.T) {
 	}
 }
 
+// runHere runs the command in the current directory, which the test has
+// already prepared, and returns the exit code and what it wrote.
+func runHere(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	old := auditConfigPath
+	t.Cleanup(func() { auditConfigPath = old })
+	auditConfigPath = filepath.Join(t.TempDir(), "no-audit.yaml")
+
+	var stderr bytes.Buffer
+	code := Run(args, &stderr, func(string) string { return "" })
+	return code, stderr.String()
+}
+
+func TestRunCheckHistory(t *testing.T) {
+	const file = "secrets/app.yaml"
+	const header = "sops-keeper: "
+
+	t.Run("flag_off_never_runs_git", func(t *testing.T) {
+		code, stderr := runIn(t, runSecretsRule, map[string][]byte{"a.yaml": []byte("token: x\n")}, nil, "a.yaml")
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("not_a_repository", func(t *testing.T) {
+		code, stderr := runIn(t, runSecretsRule, nil, nil, "--check-history", "a.yaml")
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs a git repository\n", stderr)
+	})
+
+	t.Run("no_config_exits_before_git", func(t *testing.T) {
+		code, stderr := runIn(t, "", nil, nil, "--check-history", "a.yaml")
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("leaked_value", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^token$'\n")
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{EncryptedRegex: "^token$"})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, file+": value at token is the same as in a plaintext version in git history (commit "+commit+")\n"+
+			"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)\n", stderr)
+		assert.NotContains(t, stderr, "s3cret")
+	})
+
+	t.Run("warning_exits_zero", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 0, code)
+		assert.Equal(t, header+"warning: "+file+" was in plaintext in git history (commit "+commit+").\n"+
+			"  Its content changed, but a credential it held may be unchanged:\n"+
+			"  make sure none of them is still active, or rotate them.\n", stderr)
+	})
+
+	t.Run("missing_key", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		useSopsKey(t, "")
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+file+": cannot decrypt it to compare with its plaintext history (are its sops keys available?)\n", stderr)
+	})
+
+	t.Run("shallow_clone", func(t *testing.T) {
+		git := gitRepoIn(t)
+		commitPlain(t, git, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, file, plainSecrets)
+		commitPlain(t, git, file, "token: n3w\n")
+		src, err := os.Getwd()
+		require.NoError(t, err)
+		clone := filepath.Join(t.TempDir(), "clone")
+		git("clone", "-q", "--depth", "1", "file://"+src, clone)
+		t.Chdir(clone)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs the full git history (this clone is shallow): "+
+			"run git fetch --unshallow, or drop the flag\n", stderr)
+	})
+
+	t.Run("missing_objects", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commitPlain(t, git, "secrets/old.yaml", plainSecrets)
+		blob := gitOutput(t, "rev-parse", "HEAD:secrets/old.yaml")
+		git("rm", "-q", "--", "secrets/old.yaml")
+		// A loose object, as a partial clone lacks it.
+		require.NoError(t, os.Remove(filepath.Join(".git", "objects", blob[:2], blob[2:])))
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history needs the full git history "+
+			"(objects are missing, a partial clone?): fetch them, or drop the flag\n", stderr)
+		assert.NotContains(t, stderr, "s3cret")
+	})
+
+	t.Run("git_failure", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		// The repository opens, but no index can be read.
+		index := filepath.Join(t.TempDir(), "index")
+		require.NoError(t, os.WriteFile(index, []byte("not an index"), 0o600))
+		t.Setenv("GIT_INDEX_FILE", index)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"git failed while reading history\n", stderr)
+	})
+
+	t.Run("malformed_exceptions", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		writeFile(t, exceptionsFile, "history: [\n")
+		commitPlain(t, git, file, plainSecrets)
+
+		code, stderr := runHere(t, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Contains(t, stderr, header+exceptionsFile+": ")
+	})
+}
+
 func TestParseArgs(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -389,6 +562,16 @@ func TestParseArgs(t *testing.T) {
 			name: "flags_then_files",
 			args: []string{"--require-all", "--config", "c.yaml", "a.yaml"},
 			want: cliArgs{requireAll: true, config: "c.yaml", files: []string{"a.yaml"}},
+		},
+		{
+			name: "check_history_alone",
+			args: []string{"--check-history", "a.yaml"},
+			want: cliArgs{checkHistory: true, files: []string{"a.yaml"}},
+		},
+		{
+			name: "check_history_with_other_flags",
+			args: []string{"--require-all", "--check-history", "--config=c.yaml", "a.yaml"},
+			want: cliArgs{requireAll: true, checkHistory: true, config: "c.yaml", files: []string{"a.yaml"}},
 		},
 		{
 			name: "config_with_equals",

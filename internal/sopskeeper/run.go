@@ -60,19 +60,54 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		return exitOK
 	}
 
-	return checkFiles(cfg, cli.files, cli.requireAll, stderr)
+	var history *historyChecker
+	if cli.checkHistory {
+		history, err = newHistory(cfg, cli.requireAll)
+		if err != nil {
+			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
+			return exitError
+		}
+	}
+
+	return checkFiles(cfg, cli.files, cli.requireAll, history, stderr)
 }
+
+// newHistory opens the repository and loads the exceptions, both from the
+// working directory, which is the repository root. The errors are the texts
+// printed: those of git and sops are never passed on.
+func newHistory(cfg *Config, requireAll bool) (*historyChecker, error) {
+	repo, err := openGitRepo()
+	switch {
+	case errors.Is(err, errNotGitRepo):
+		return nil, errors.New("--check-history needs a git repository")
+	case errors.Is(err, errShallowClone):
+		return nil, errors.New("--check-history needs the full git history (this clone is shallow): " +
+			"run git fetch --unshallow, or drop the flag")
+	case err != nil:
+		return nil, errHistoryGit
+	}
+	ex, err := LoadExceptions(exceptionsFile)
+	if err != nil {
+		return nil, err
+	}
+	return newHistoryChecker(repo, cfg, requireAll, ex), nil
+}
+
+// errHistoryGit is the text printed for a git failure while reading history.
+var errHistoryGit = errors.New("git failed while reading history")
 
 // cliArgs is the parsed command line.
 type cliArgs struct {
-	requireAll bool
-	config     string
-	files      []string
+	requireAll   bool
+	checkHistory bool
+	config       string
+	files        []string
 }
 
-// parseArgs reads --require-all, --config <path>, --config=<path> and -- up
-// to the first other argument, which starts the files. Only those flags are
-// known, so a staged file whose name starts with "-" is never taken for one.
+// parseArgs reads --require-all, --check-history, --config <path>,
+// --config=<path> and -- up to the first other argument, which starts the
+// files. Only those flags are known, so a staged file whose name starts with
+// "-" is never taken for one.
 func parseArgs(args []string) (cliArgs, error) {
 	var cli cliArgs
 	for i := 0; i < len(args); i++ {
@@ -83,6 +118,8 @@ func parseArgs(args []string) (cliArgs, error) {
 			return cli, nil
 		case arg == "--require-all":
 			cli.requireAll = true
+		case arg == "--check-history":
+			cli.checkHistory = true
 		case arg == "--config" || strings.HasPrefix(arg, "--config="):
 			value, inline := strings.CutPrefix(arg, "--config=")
 			if !inline {
@@ -105,16 +142,35 @@ func parseArgs(args []string) (cliArgs, error) {
 }
 
 // checkFiles checks every file in order and prints its violations together.
-func checkFiles(cfg *Config, files []string, requireAll bool, stderr io.Writer) int {
+// With history set, each file is also compared with its plaintext versions in
+// git history; its warnings come after its violations and do not fail the run.
+func checkFiles(cfg *Config, files []string, requireAll bool, history *historyChecker, stderr io.Writer) int {
 	configName := filepath.Base(cfg.Path)
 	code := exitOK
 
 	for _, file := range files {
 		violations, err := CheckFile(cfg, file, requireAll)
+		var warnings []Warning
+		if err == nil && history != nil {
+			var leaked []Violation
+			leaked, warnings, err = history.Check(file)
+			violations = append(violations, leaked...)
+		}
 		var configErr *ConfigError
 		switch {
 		case errors.As(err, &configErr):
 			fmt.Fprintf(stderr, "sops-keeper: %s: %v\n", configName, err)
+			return exitError
+		case errors.Is(err, errCannotDecrypt):
+			fmt.Fprintf(stderr, "sops-keeper: %s: cannot decrypt it to compare with its plaintext history "+
+				"(are its sops keys available?)\n", file)
+			return exitError
+		case errors.Is(err, errMissingObjects):
+			fmt.Fprintln(stderr, "sops-keeper: --check-history needs the full git history "+
+				"(objects are missing, a partial clone?): fetch them, or drop the flag")
+			return exitError
+		case errors.Is(err, errGit):
+			fmt.Fprintf(stderr, "sops-keeper: %v\n", errHistoryGit)
 			return exitError
 		case err != nil:
 			fmt.Fprintf(stderr, "sops-keeper: %s\n", describeError(file, err))
@@ -124,6 +180,9 @@ func checkFiles(cfg *Config, files []string, requireAll bool, stderr io.Writer) 
 		for _, v := range violations {
 			fmt.Fprintln(stderr, FormatViolation(v, configName))
 			code = exitViolations
+		}
+		for _, w := range warnings {
+			fmt.Fprintln(stderr, FormatWarning(w))
 		}
 	}
 	return code

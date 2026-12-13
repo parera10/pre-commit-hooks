@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/getsops/sops/v3"
@@ -27,6 +28,12 @@ const (
 	ContainsSecret
 	// Unreadable is a file with sops' marks that no sops store can load.
 	Unreadable
+	// LeakedValue is an encrypted value or comment that a plaintext version
+	// in git history already held.
+	LeakedValue
+	// LeakedContent is a file encrypted as a whole that is identical to a
+	// plaintext version in git history.
+	LeakedContent
 )
 
 // errUnwalkable replaces the errors of sops' stores and tree walk, which can
@@ -38,7 +45,11 @@ type Violation struct {
 	File    string
 	Kind    Kind
 	Rule    int     // 1-based index of the creation rule
-	Finding Finding // zero for NotEncrypted
+	Finding Finding // zero for NotEncrypted and LeakedContent
+	// Commit is the short commit of the plaintext version, for the Leaked kinds.
+	Commit string
+	// Source is the path of the plaintext version, empty when it is File.
+	Source string
 }
 
 // ConfigError is a problem with .sops.yaml, not with the checked file.
@@ -58,11 +69,11 @@ func (e *ConfigError) Unwrap() error {
 // Configuration problems are returned as *ConfigError; I/O errors are not
 // wrapped; a file sops cannot walk wraps errUnwalkable, without sops' error.
 func CheckFile(cfg *Config, file string, requireAll bool) ([]Violation, error) {
-	isConfigFile, err := sameFile(cfg.Path, file)
+	skip, err := neverChecked(cfg, file)
 	if err != nil {
 		return nil, err
 	}
-	if isConfigFile {
+	if skip {
 		return nil, nil
 	}
 
@@ -113,6 +124,37 @@ func uniqueViolations(violations []Violation) []Violation {
 		}
 	}
 	return unique
+}
+
+// rootOnlyNeverChecked are configuration files of git, pre-commit and this hook
+// that are only meaningful at the repository root, where pre-commit runs.
+var rootOnlyNeverChecked = []string{
+	".sops-keeper.yaml",
+	".pre-commit-config.yaml",
+	".gitmodules",
+	".mailmap",
+	".git-blame-ignore-revs",
+}
+
+// neverCheckedAnywhere are configuration files of git that exist in any
+// directory.
+var neverCheckedAnywhere = []string{".gitignore", ".gitattributes"}
+
+// neverChecked reports whether file is one the hook skips: the .sops.yaml in
+// use, the root-level configuration files of git and pre-commit, and the
+// .gitignore and .gitattributes of any directory. It is path-based: it reads
+// nothing.
+func neverChecked(cfg *Config, file string) (bool, error) {
+	if slices.Contains(neverCheckedAnywhere, filepath.Base(file)) {
+		return true, nil
+	}
+	for _, name := range append([]string{cfg.Path}, rootOnlyNeverChecked...) {
+		same, err := sameFile(name, file)
+		if err != nil || same {
+			return same, err
+		}
+	}
+	return false, nil
 }
 
 // sameFile compares absolute, cleaned paths: pre-commit passes relative ones.
