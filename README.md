@@ -122,7 +122,10 @@ The six partial-encryption options are honoured (`unencrypted_suffix`,
 `encrypted_suffix`, `unencrypted_regex`, `encrypted_regex`,
 `unencrypted_comment_regex`, `encrypted_comment_regex`). As in sops, they only
 apply to YAML, JSON, dotenv and INI; any other file is binary and encrypted
-whole.
+whole. An encrypted binary file holds a single `data` key with the whole file
+`ENC[...]`: a `data` pasted in clear, or a key added next to it, is reported
+as edited by hand. A sops JSON file saved under a binary name (encrypted with
+`--input-type json`, such as `secrets.json.enc`) is checked as JSON.
 
 ### Credentials leaked in git history
 

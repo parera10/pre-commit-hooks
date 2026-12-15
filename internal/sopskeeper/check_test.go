@@ -132,13 +132,57 @@ func TestCheckFile(t *testing.T) {
 			want: []Violation{{File: "secrets/db.yaml", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
 		},
 		{
-			// The binary store reads it (it is JSON underneath): detected, but
-			// a binary file gets no (a) or (b).
+			// The binary store reads it (it is JSON underneath), but it is no
+			// binary envelope: it is read as JSON.
 			name:   "encrypted_json_under_binary_name",
 			config: anyFileRule,
 			file:   "secrets.conf",
 			content: func(t *testing.T) []byte {
 				return encryptFixture(t, formats.Json, []byte(`{"token": "a"}`), Options{})
+			},
+			want: []Violation{},
+		},
+		{
+			// Issue #5, case 1: a value added by hand to a structured JSON
+			// file saved under a binary name.
+			name:   "hand_edited_json_under_binary_name",
+			config: anyFileRule,
+			file:   "secrets.json.enc",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Json, []byte(`{"token": "a", "user": "b"}`), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets.json.enc", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "token"}}},
+		},
+		{
+			// Issue #5, case 2: the data of a binary file pasted in clear.
+			name:   "binary_data_in_clear",
+			config: secretsRule,
+			file:   "secrets/tls.key",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Binary, []byte("raw bytes"), Options{})
+				return replaceNthEncrypted(t, data, 0, "plain-value")
+			},
+			want: []Violation{{File: "secrets/tls.key", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "data"}}},
+		},
+		{
+			// Issue #5, case 2: a key added next to the data of a binary file.
+			name:   "binary_envelope_with_added_key",
+			config: secretsRule,
+			file:   "secrets/tls.key",
+			content: func(t *testing.T) []byte {
+				data := encryptFixture(t, formats.Binary, []byte("raw bytes"), Options{})
+				return bytes.Replace(data, []byte("{"), []byte(`{"extra": "plain-value",`), 1)
+			},
+			want: []Violation{{File: "secrets/tls.key", Kind: HandEdited, Rule: 1, Finding: Finding{Path: "extra"}}},
+		},
+		{
+			// sops leaves the data of an empty file empty: still a binary file.
+			name:   "empty_binary_clean",
+			config: secretsRule,
+			file:   "secrets/empty.key",
+			content: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Binary, nil, Options{})
 			},
 			want: []Violation{},
 		},
