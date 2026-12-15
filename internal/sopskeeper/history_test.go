@@ -127,6 +127,19 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// Issue #6: encrypted with --input-type binary under a JSON name,
+			// read by the JSON store as a single data item.
+			name: "binary_encrypted_under_structured_name",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				const key = "{\"private_key\": \"-----BEGIN KEY-----x\"}\n"
+				commit := commitPlain(t, git, "secrets/sa.json", key)
+				stageEncrypted(t, git, "secrets/sa.json", key, formats.Binary, Options{})
+				return historyStep{file: "secrets/sa.json", violations: []Violation{
+					{File: "secrets/sa.json", Kind: LeakedContent, Rule: 1, Commit: commit},
+				}}
+			},
+		},
+		{
 			name: "partial_value_leaked",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)

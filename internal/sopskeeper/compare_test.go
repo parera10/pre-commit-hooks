@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,15 @@ func plainTree(t *testing.T, format formats.Format, plain string) decryptedFile 
 	branches, err := storeFor(format).LoadPlainFile([]byte(plain))
 	require.NoError(t, err)
 	return decryptedFile{Format: format, Whole: true, Branches: branches}
+}
+
+// envelope is the decrypted tree of a file that sops encrypted as binary but
+// that a structured store read: a single data item with the whole text.
+func envelope(format formats.Format, text string) decryptedFile {
+	return decryptedFile{
+		Format: format, Whole: true,
+		Branches: sops.TreeBranches{{sops.TreeItem{Key: "data", Value: text}}},
+	}
 }
 
 func version(commit string, format formats.Format, data string) plainVersion {
@@ -34,6 +44,22 @@ func TestWholeMatch(t *testing.T) {
 	}{
 		{"binary_identical", binary, []plainVersion{version("aaaaaaa", formats.Binary, "raw\x00bytes")}, "aaaaaaa"},
 		{"binary_one_byte_changed", binary, []plainVersion{version("aaaaaaa", formats.Binary, "raw\x00byteX")}, ""},
+		{
+			"binary_envelope_under_json_name", envelope(formats.Json, "{\"k\": \"v\"}\n"),
+			[]plainVersion{version("aaaaaaa", formats.Json, "{\"k\": \"v\"}\n")}, "aaaaaaa",
+		},
+		{
+			"binary_envelope_under_yaml_name", envelope(formats.Yaml, "k: v\n"),
+			[]plainVersion{version("aaaaaaa", formats.Yaml, "k: v\n")}, "aaaaaaa",
+		},
+		{
+			"binary_envelope_changed", envelope(formats.Yaml, "k: v\n"),
+			[]plainVersion{version("aaaaaaa", formats.Yaml, "k: w\n")}, "",
+		},
+		{
+			"structured_data_key_still_by_pairs", envelope(formats.Yaml, "v"),
+			[]plainVersion{version("aaaaaaa", formats.Yaml, "data: v\n")}, "aaaaaaa",
+		},
 		{
 			"yaml_other_key_order", plainTree(t, formats.Yaml, "a: 1\nb:\n  c: x\n"),
 			[]plainVersion{version("aaaaaaa", formats.Yaml, "b:\n  c: x\na: 1\n")}, "aaaaaaa",

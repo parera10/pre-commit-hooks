@@ -46,6 +46,15 @@ func TestLoadEncrypted(t *testing.T) {
 			wantFormat: formats.Binary,
 		},
 		{
+			name: "encrypted json saved under a binary name",
+			path: "secrets.json.enc",
+			data: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Json, []byte(`{"token": "plain-value"}`), opts)
+			},
+			wantOK:     true,
+			wantFormat: formats.Json,
+		},
+		{
 			name: "sops metadata without an encrypted value",
 			path: "notes.txt",
 			data: func(t *testing.T) []byte {

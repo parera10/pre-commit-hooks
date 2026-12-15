@@ -61,7 +61,9 @@ func isKnownFormat(f formats.Format) bool {
 // encrypts as a whole. A binary file is compared byte for byte. A structured
 // file is compared by its pairs of key path and value, whatever their order
 // and formatting, comments ignored; a version that does not load in its format
-// is compared byte for byte with the plaintext emitted from d.
+// is compared byte for byte with the plaintext emitted from d. A structured
+// file that is the binary envelope (encrypted with --input-type binary under
+// a structured name) is also compared by its data, byte for byte.
 func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
 	if !IsStructured(d.Format) {
 		var content []byte
@@ -76,9 +78,13 @@ func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
 		return plainVersion{}, false
 	}
 
+	envelopeData, isEnvelope := binaryEnvelope(d.Branches)
 	var emitted []byte
 	var emittedDone bool
 	for _, v := range versions {
+		if isEnvelope && envelopeData != "" && bytes.Equal(v.Data, []byte(envelopeData)) {
+			return v, true
+		}
 		loaded := loadVersion(v)
 		if !loaded.ok {
 			if !emittedDone {

@@ -56,9 +56,17 @@ type Loaded struct {
 // The rest are tried only when data holds an encrypted value: every sops file
 // does (its MAC is one), and some stores (INI) take quadratic time on large
 // text of another format.
+//
+// sops' binary store reads any sops JSON file. A file under a binary name is
+// binary only when its tree is the binary envelope with its data encrypted
+// (or empty, as sops leaves an empty file); anything else is read as JSON, so
+// a value added by hand, or a data pasted in clear, is checked like any other.
 func LoadEncrypted(path string, data []byte) (Loaded, bool) {
 	byPath := formats.FormatForPath(path)
 	if tree, ok := loadAs(byPath, data); ok {
+		if byPath == formats.Binary && !isEncryptedEnvelope(tree.Branches) {
+			return Loaded{Format: formats.Json, Tree: tree}, true
+		}
 		return Loaded{Format: byPath, Tree: tree}, true
 	}
 	if !bytes.Contains(data, []byte(encryptedPrefix)) {
@@ -74,6 +82,28 @@ func LoadEncrypted(path string, data []byte) (Loaded, bool) {
 		}
 	}
 	return Loaded{}, false
+}
+
+// binaryDataKey is the only key of the tree sops' binary store writes: its
+// value is the whole file.
+const binaryDataKey = "data"
+
+// binaryEnvelope returns the value of the single data item of branches, when
+// branches is exactly the tree sops' binary store writes.
+func binaryEnvelope(branches sops.TreeBranches) (string, bool) {
+	if len(branches) != 1 || len(branches[0]) != 1 {
+		return "", false
+	}
+	item := branches[0][0]
+	value, isString := item.Value.(string)
+	return value, item.Key == binaryDataKey && isString
+}
+
+// isEncryptedEnvelope reports whether branches, as loaded from an encrypted
+// file, is the binary envelope with its data encrypted or empty.
+func isEncryptedEnvelope(branches sops.TreeBranches) bool {
+	value, ok := binaryEnvelope(branches)
+	return ok && (value == "" || encryptedValue.MatchString(value))
 }
 
 // loadAs reads data as an encrypted file of the format; ok is true only when

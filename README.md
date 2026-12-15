@@ -125,7 +125,14 @@ The six partial-encryption options are honoured (`unencrypted_suffix`,
 `encrypted_suffix`, `unencrypted_regex`, `encrypted_regex`,
 `unencrypted_comment_regex`, `encrypted_comment_regex`). As in sops, they only
 apply to YAML, JSON, dotenv and INI; any other file is binary and encrypted
-whole.
+whole. An encrypted binary file holds a single `data` key with the whole file
+`ENC[...]`. Anything else under a binary name is checked as JSON: a sops JSON
+file saved under a binary name (encrypted with `--input-type json`, such as
+`secrets.json.enc`), or a binary file edited by hand. So a `data` pasted in
+clear is reported, and so is a key added next to it, unless its name ends in
+the unencrypted suffix (`_unencrypted` by default), as in any sops file. A
+JSON file whose only key is `data` cannot be told from a binary file and is
+read as one.
 
 ### Credentials leaked in git history
 
@@ -166,7 +173,9 @@ What is compared depends on the options stored in the encrypted file's own
   without `encrypted_regex`, `encrypted_suffix` or `encrypted_comment_regex`).
   A binary file is compared byte for byte; a structured file as the set of
   (key path, value) pairs, ignoring comments (a version that does not load is
-  compared byte for byte). Identical to a plaintext version is a violation. A
+  compared byte for byte). A file encrypted as binary under a structured name
+  (`sops encrypt --input-type binary secrets/sa.json`) is also compared byte
+  for byte. Identical to a plaintext version is a violation. A
   different content passes with a warning (below).
 - **Partially encrypted** (one of those three options). Each decrypted value
   is compared, as a string, with every scalar of each plaintext version at any
