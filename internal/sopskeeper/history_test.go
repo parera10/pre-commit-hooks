@@ -358,6 +358,23 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// The plaintext file is moved aside, unchanged, while the
+			// encrypted file next to it is rotated: it has not left the tree.
+			name:       "plaintext_moved_aside_not_paired",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^(enabled|pw)$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				opts := Options{EncryptedRegex: "^(enabled|pw)$"}
+				writeFile(t, "apps/a/values.yaml", "replicas: 2\nenabled: true\n")
+				writeFile(t, "apps/a/values.enc.yaml", string(encryptFixture(t, formats.Yaml, []byte("enabled: true\npw: 0ld\n"), opts)))
+				git("add", "--", "apps")
+				git("commit", "-q", "-m", "apps")
+				git("mv", "apps/a/values.yaml", "apps/a/base.yaml")
+				stageEncrypted(t, git, "apps/a/values.enc.yaml", "enabled: true\npw: n3w\n", formats.Yaml, opts)
+				useSopsKey(t, "")
+				return historyStep{file: "apps/a/values.enc.yaml"}
+			},
+		},
+		{
 			// A symbolic link holds the path of its target, not a file.
 			name:       "deleted_symlink_not_paired",
 			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^env$'\n",
@@ -382,6 +399,21 @@ func TestHistoryChecker(t *testing.T) {
 				return historyStep{file: "secrets/admin.yaml", violations: []Violation{
 					{File: "secrets/admin.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
 				}}
+			},
+		},
+		{
+			// The content of a required file without an extension may load as
+			// YAML or INI by accident: its kind comes from its content only
+			// for an encrypted file in the same directory.
+			name:       "required_deletion_content_kind_other_directory",
+			sopsConfig: "creation_rules:\n  - path_regex: '^config/'\n    encrypted_regex: '^(db_port|password)$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commitPlain(t, git, "config/docs/README", "Port: 5432\n")
+				git("rm", "-q", "--", "config/docs/README")
+				stageEncrypted(t, git, "config/app/settings.yaml", "db_port: 5432\n", formats.Yaml,
+					Options{EncryptedRegex: "^(db_port|password)$"})
+				useSopsKey(t, "")
+				return historyStep{file: "config/app/settings.yaml"}
 			},
 		},
 		{

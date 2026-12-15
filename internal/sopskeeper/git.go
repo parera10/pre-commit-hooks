@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -218,9 +219,11 @@ func (g *gitRepo) headBlob(path string) (string, bool, error) {
 // stagedDeletions lists the files the index deletes relative to HEAD, with
 // their blob at HEAD, in one command. A removed submodule is skipped, its
 // object is a commit of another repository, and so is a symbolic link, whose
-// object is the path of its target.
+// object is the path of its target. A file whose blob the index adds at
+// another path is skipped too: it was moved unchanged (git mv), so its
+// content has not left the tree.
 func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
-	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=D")
+	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AD")
 	if err != nil {
 		return nil, err
 	}
@@ -228,12 +231,17 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 	// the path, each ended by a NUL.
 	parts := strings.Split(string(out), "\x00")
 	var deletions []stagedDeletion
+	added := map[string]bool{}
 	for len(parts) >= 2 {
 		meta, path := parts[0], parts[1]
 		parts = parts[2:]
 		fields := strings.Fields(strings.TrimPrefix(meta, ":"))
 		if !strings.HasPrefix(meta, ":") || len(fields) != 5 || path == "" {
 			return nil, errGit
+		}
+		if fields[4] == "A" {
+			added[fields[3]] = true
+			continue
 		}
 		mode, blob := fields[0], fields[2]
 		if mode == gitlinkMode || mode == symlinkMode || isNullID(blob) {
@@ -244,5 +252,5 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 	if len(parts) != 1 || parts[0] != "" {
 		return nil, errGit
 	}
-	return deletions, nil
+	return slices.DeleteFunc(deletions, func(d stagedDeletion) bool { return added[d.Blob] }), nil
 }

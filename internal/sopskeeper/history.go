@@ -210,7 +210,7 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 
 	var versions []plainVersion
 	for _, c := range deleted {
-		counts := c.required && sameKind(c, format)
+		counts := c.required && sameKind(c, file, format)
 		if isRename(c.Path, file) {
 			counts = isPlaintext(c.Path, c.head)
 		}
@@ -230,15 +230,16 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 }
 
 // sameKind reports whether c, whose HEAD version has been read, is of the kind
-// of a file in format: both structured or both binary by their names, or c
-// binary by its name and its content valid in format (a kubeconfig of YAML
-// compared with a .yaml file). A PEM key or a token is valid in no structured
-// format.
-func sameKind(c *deletedCandidate, format formats.Format) bool {
+// of file, whose format is format: both structured or both binary by their
+// names, or, in the same directory, c binary by its name and its content
+// valid in format (a kubeconfig of YAML compared with a .yaml file). A PEM
+// key or a token is valid in no structured format, but a README or a shell
+// script may load as YAML, dotenv or INI by accident, hence the directory.
+func sameKind(c *deletedCandidate, file string, format formats.Format) bool {
 	if c.structured == IsStructured(format) {
 		return true
 	}
-	if !IsStructured(format) {
+	if !IsStructured(format) || !sameDir(c.Path, file) {
 		return false
 	}
 	branches, err := storeFor(format).LoadPlainFile(c.head)
@@ -329,8 +330,12 @@ var sopsNameParts = []string{"yaml", "yml", "json", "env", "ini", "enc", "sops"}
 // no rename: a repository holds many config.yaml and .env files, and moving
 // a directory deletes each plaintext file next to a moved encrypted one.
 func isRename(from, to string) bool {
-	return filepath.Dir(filepath.Clean(from)) == filepath.Dir(filepath.Clean(to)) &&
-		renameKey(from) == renameKey(to)
+	return sameDir(from, to) && renameKey(from) == renameKey(to)
+}
+
+// sameDir reports whether the two paths are in the same directory.
+func sameDir(a, b string) bool {
+	return filepath.Dir(filepath.Clean(a)) == filepath.Dir(filepath.Clean(b))
 }
 
 // renameKey returns what names path for a rename: the parts of its base name

@@ -169,11 +169,13 @@ it and it has no sops marks. Two sources count:
      `kubeconfig.yaml`, `.env.prod` and `prod.env`;
    - or the current `.sops.yaml` would require it to be encrypted, and it is
      of the same kind as the encrypted file: both structured or both binary
-     by their names, or its content is valid in the encrypted file's format
-     (a `kubeconfig` holding YAML, compared with a `.yaml` file).
+     by their names, or, in the same directory, its content is valid in the
+     encrypted file's format (a `kubeconfig` holding YAML, compared with a
+     `.yaml` file).
 
    Other deletions are not read. A removed submodule or symbolic link is not a
-   file and never counts.
+   file and never counts, and neither does a file moved unchanged (`git mv`
+   to another path): its content has not left the tree.
 
 What is compared depends on the options stored in the encrypted file's own
 `sops:` block (what was really encrypted), not on the current rule:
