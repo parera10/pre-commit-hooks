@@ -68,8 +68,13 @@ func LoadExceptions(filePath string) (Exceptions, error) {
 	return Exceptions{allow: doc.History.Allow}, nil
 }
 
-// Allows reports whether a match of keyPath in file is accepted.
+// Allows reports whether a match of keyPath in file is accepted. An entry's
+// key is the path as printed, so (root) stands for the empty path of a
+// top-level comment.
 func (e Exceptions) Allows(file, keyPath string) bool {
+	if keyPath == "" {
+		keyPath = rootPath
+	}
 	return e.matches(file, func(a Allowance) bool { return a.Key == "" || a.Key == keyPath })
 }
 

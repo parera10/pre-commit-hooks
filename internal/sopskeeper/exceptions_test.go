@@ -84,6 +84,7 @@ func TestExceptionsAllows(t *testing.T) {
 	exc := Exceptions{allow: []Allowance{
 		{File: "k8s/a.yaml", Key: "data:username", Reason: "r"},
 		{File: "certs/legacy.bin", Reason: "r"},
+		{File: "config/app.yaml", Key: rootPath, Reason: "r"},
 	}}
 
 	tests := []struct {
@@ -98,6 +99,8 @@ func TestExceptionsAllows(t *testing.T) {
 		{"file-level entry", "certs/legacy.bin", "anything", true, true},
 		{"dot-slash file", "./k8s/a.yaml", "data:username", true, false},
 		{"unknown file", "other.yaml", "data:username", false, false},
+		{"root key as printed", "config/app.yaml", "", true, false},
+		{"root key entry and another key", "config/app.yaml", "a", false, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
