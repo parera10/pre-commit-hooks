@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,10 @@ var (
 // gitlinkMode is the mode of a submodule entry. Its object is a commit of
 // another repository, never a file of this one.
 const gitlinkMode = "160000"
+
+// symlinkMode is the mode of a symbolic link. Its object holds the path of the
+// target, not the content of a file.
+const symlinkMode = "120000"
 
 // gitError is a failed git command. It reads as errGit and keeps only the
 // exit status: the stderr of git is dropped on purpose.
@@ -212,10 +217,13 @@ func (g *gitRepo) headBlob(path string) (string, bool, error) {
 }
 
 // stagedDeletions lists the files the index deletes relative to HEAD, with
-// their blob at HEAD, in one command. A removed submodule is skipped: its
-// object is a commit of another repository.
+// their blob at HEAD, in one command. A removed submodule is skipped, its
+// object is a commit of another repository, and so is a symbolic link, whose
+// object is the path of its target. A file whose blob the index adds at
+// another path is skipped too: it was moved unchanged (git mv), so its
+// content has not left the tree.
 func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
-	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=D")
+	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AD")
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +231,7 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 	// the path, each ended by a NUL.
 	parts := strings.Split(string(out), "\x00")
 	var deletions []stagedDeletion
+	added := map[string]bool{}
 	for len(parts) >= 2 {
 		meta, path := parts[0], parts[1]
 		parts = parts[2:]
@@ -230,8 +239,12 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 		if !strings.HasPrefix(meta, ":") || len(fields) != 5 || path == "" {
 			return nil, errGit
 		}
+		if fields[4] == "A" {
+			added[fields[3]] = true
+			continue
+		}
 		mode, blob := fields[0], fields[2]
-		if mode == gitlinkMode || isNullID(blob) {
+		if mode == gitlinkMode || mode == symlinkMode || isNullID(blob) {
 			continue
 		}
 		deletions = append(deletions, stagedDeletion{Path: path, Blob: blob})
@@ -239,5 +252,5 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 	if len(parts) != 1 || parts[0] != "" {
 		return nil, errGit
 	}
-	return deletions, nil
+	return slices.DeleteFunc(deletions, func(d stagedDeletion) bool { return added[d.Blob] }), nil
 }

@@ -3,7 +3,11 @@ package sopskeeper
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 )
 
@@ -21,20 +25,31 @@ type historyChecker struct {
 	requireAll bool
 	ex         Exceptions
 
-	// deleted holds the staged deletions that count as plaintext versions of
-	// other files, computed by the first Check.
-	deleted     []deletedCandidate
+	// deleted holds the staged deletions, read by the first Check.
+	deleted     []*deletedCandidate
 	deletedErr  error
 	deletedDone bool
 }
 
-// deletedCandidate is a file the index deletes, whose HEAD version is
-// plaintext and would have to be encrypted.
+// deletedCandidate is a file the index deletes. Its HEAD version and its
+// plaintext versions are read when a checked file first needs them.
 type deletedCandidate struct {
+	stagedDeletion
+	// structured is the kind of the path by its name.
 	structured bool
-	// versions have no Format: they are parsed in the format of the file they
-	// are compared with.
-	versions []plainVersion
+	// required is set when the HEAD version is plaintext and the file's own
+	// rule requires encrypting it.
+	required bool
+
+	// head is the HEAD version, once headRead is set.
+	head     []byte
+	headRead bool
+
+	// versions are the plaintext versions in every ref, once versionsRead is
+	// set. They have no Format: they are parsed in the format of the file
+	// they are compared with.
+	versions     []plainVersion
+	versionsRead bool
 }
 
 func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions) *historyChecker {
@@ -42,9 +57,9 @@ func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exception
 }
 
 // Check compares file with its plaintext versions: those of its own path in
-// every ref and those of the staged deletions of the same kind (structured or
-// binary). The file is decrypted only when there is at least one and the
-// exceptions do not cover the whole file. Matches they cover are dropped.
+// every ref and those of the staged deletions that count for it (see
+// deletedVersions). The file is decrypted only when there is at least one and
+// the exceptions do not cover the whole file. Matches they cover are dropped.
 func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	rule, err := ruleOf(h.cfg, file)
 	if err != nil {
@@ -68,17 +83,12 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	deleted, err := h.deletedCandidates()
+	deletedVers, err := h.deletedVersions(file, loaded.Format)
 	if err != nil {
 		return nil, nil, err
 	}
-	usesDeleted := false
-	for _, c := range deleted {
-		if c.structured == IsStructured(loaded.Format) {
-			usesDeleted = true
-			versions = append(versions, c.versions...)
-		}
-	}
+	usesDeleted := len(deletedVers) > 0
+	versions = append(versions, deletedVers...)
 	if len(versions) == 0 {
 		return nil, nil, nil
 	}
@@ -176,11 +186,71 @@ func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
 	return versions, nil
 }
 
-// deletedCandidates returns, once per checker, the staged deletions whose
-// HEAD version is plaintext and would have to be encrypted, with their
-// plaintext versions: encrypting and renaming in one commit is no rename to
-// git, because the contents share nothing.
-func (h *historyChecker) deletedCandidates() ([]deletedCandidate, error) {
+// deletedVersions returns the plaintext versions of the staged deletions that
+// count for file, whose format is format: encrypting and renaming in one
+// commit is no rename to git, because the contents share nothing. A deletion
+// counts when its HEAD version is plaintext and either it is a rename of file
+// (see isRename), whatever its rule and kind, or its own rule requires
+// encrypting it and it is of the same kind (see sameKind). Only those
+// deletions are read: an unrelated one costs no git command.
+func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]plainVersion, error) {
+	deleted, err := h.deletedCandidates()
+	if err != nil {
+		return nil, err
+	}
+	var unread []*deletedCandidate
+	for _, c := range deleted {
+		if !c.headRead && isRename(c.Path, file) {
+			unread = append(unread, c)
+		}
+	}
+	if err := h.readHeads(unread); err != nil {
+		return nil, err
+	}
+
+	var versions []plainVersion
+	for _, c := range deleted {
+		counts := c.required && sameKind(c, file, format)
+		if isRename(c.Path, file) {
+			counts = isPlaintext(c.Path, c.head)
+		}
+		if !counts {
+			continue
+		}
+		if !c.versionsRead {
+			c.versions, err = h.plainVersions(c.Path)
+			if err != nil {
+				return nil, err
+			}
+			c.versionsRead = true
+		}
+		versions = append(versions, c.versions...)
+	}
+	return versions, nil
+}
+
+// sameKind reports whether c, whose HEAD version has been read, is of the kind
+// of file, whose format is format: both structured or both binary by their
+// names, or, in the same directory, c binary by its name and its content
+// valid in format (a kubeconfig of YAML compared with a .yaml file). A PEM
+// key or a token is valid in no structured format, but a README or a shell
+// script may load as YAML, dotenv or INI by accident, hence the directory.
+func sameKind(c *deletedCandidate, file string, format formats.Format) bool {
+	if c.structured == IsStructured(format) {
+		return true
+	}
+	if !IsStructured(format) || !sameDir(c.Path, file) {
+		return false
+	}
+	branches, err := storeFor(format).LoadPlainFile(c.head)
+	return err == nil && slices.ContainsFunc(branches, func(b sops.TreeBranch) bool { return len(b) > 0 })
+}
+
+// deletedCandidates returns, once per checker, the staged deletions except
+// the files the hook never checks. The HEAD versions of those with a rule are
+// read together, to know which ones the rule requires encrypting; the path
+// rules most deletions out, so the cost does not grow with their number.
+func (h *historyChecker) deletedCandidates() ([]*deletedCandidate, error) {
 	if h.deletedDone {
 		return h.deleted, h.deletedErr
 	}
@@ -189,52 +259,98 @@ func (h *historyChecker) deletedCandidates() ([]deletedCandidate, error) {
 	return h.deleted, h.deletedErr
 }
 
-func (h *historyChecker) findDeletedCandidates() ([]deletedCandidate, error) {
+func (h *historyChecker) findDeletedCandidates() ([]*deletedCandidate, error) {
 	deletions, err := h.repo.stagedDeletions()
 	if err != nil {
 		return nil, err
 	}
-	// The path rules most deletions out; the HEAD versions of the others are
-	// read together, so the cost does not grow with the number of deletions.
-	var ruled []stagedDeletion
+	var candidates, ruled []*deletedCandidate
 	var rules []*Rule
 	for _, d := range deletions {
+		// ruleOf also returns nil for these: asked first, so that a skipped
+		// file is told apart from a file without a rule.
+		skip, err := neverChecked(h.cfg, d.Path)
+		if err != nil {
+			return nil, err
+		}
+		if skip {
+			continue
+		}
+		c := &deletedCandidate{
+			stagedDeletion: d,
+			structured:     IsStructured(formats.FormatForPath(d.Path)),
+		}
+		candidates = append(candidates, c)
 		rule, err := ruleOf(h.cfg, d.Path)
 		if err != nil {
 			return nil, err
 		}
 		if rule != nil {
-			ruled = append(ruled, d)
+			ruled = append(ruled, c)
 			rules = append(rules, rule)
 		}
 	}
-	blobs := make([]string, len(ruled))
-	for i, d := range ruled {
-		blobs[i] = d.Blob
+	if err := h.readHeads(ruled); err != nil {
+		return nil, err
+	}
+	for i, c := range ruled {
+		c.required, err = requiresEncryption(c.Path, c.head, rules[i], h.requireAll)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return candidates, nil
+}
+
+// readHeads reads the HEAD versions of candidates with one cat-file.
+func (h *historyChecker) readHeads(candidates []*deletedCandidate) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	blobs := make([]string, len(candidates))
+	for i, c := range candidates {
+		blobs[i] = c.Blob
 	}
 	contents, err := h.repo.readBlobs(blobs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var candidates []deletedCandidate
-	for i, d := range ruled {
-		required, err := requiresEncryption(d.Path, contents[d.Blob], rules[i], h.requireAll)
-		if err != nil {
-			return nil, err
-		}
-		if !required {
-			continue
-		}
-		versions, err := h.plainVersions(d.Path)
-		if err != nil {
-			return nil, err
-		}
-		candidates = append(candidates, deletedCandidate{
-			structured: IsStructured(formats.FormatForPath(d.Path)),
-			versions:   versions,
-		})
+	for _, c := range candidates {
+		c.head, c.headRead = contents[c.Blob], true
 	}
-	return candidates, nil
+	return nil
+}
+
+// sopsNameParts are the parts of a file name that only say how sops reads or
+// marks it: they do not name the file.
+var sopsNameParts = []string{"yaml", "yml", "json", "env", "ini", "enc", "sops"}
+
+// isRename reports whether to is from renamed: both in the same directory,
+// with the same renameKey. A file of the same name in another directory is
+// no rename: a repository holds many config.yaml and .env files, and moving
+// a directory deletes each plaintext file next to a moved encrypted one.
+func isRename(from, to string) bool {
+	return sameDir(from, to) && renameKey(from) == renameKey(to)
+}
+
+// sameDir reports whether the two paths are in the same directory.
+func sameDir(a, b string) bool {
+	return filepath.Dir(filepath.Clean(a)) == filepath.Dir(filepath.Clean(b))
+}
+
+// renameKey returns what names path for a rename: the parts of its base name
+// between dots, lower-cased and sorted, without sopsNameParts. Renaming
+// db.yaml to db.enc.yaml, kubeconfig to kubeconfig.yaml or .env.prod to
+// prod.env keeps the key; db.md and db.enc.yaml differ.
+func renameKey(path string) string {
+	var parts []string
+	for part := range strings.SplitSeq(strings.ToLower(filepath.Base(path)), ".") {
+		if part != "" && !slices.Contains(sopsNameParts, part) {
+			parts = append(parts, part)
+		}
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ".")
 }
 
 // ruleOf returns the rule of path, or nil when it has none or is a file the
