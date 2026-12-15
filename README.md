@@ -166,7 +166,9 @@ What is compared depends on the options stored in the encrypted file's own
   without `encrypted_regex`, `encrypted_suffix` or `encrypted_comment_regex`).
   A binary file is compared byte for byte; a structured file as the set of
   (key path, value) pairs, ignoring comments (a version that does not load is
-  compared byte for byte). Identical to a plaintext version is a violation. A
+  compared byte for byte). A file encrypted as binary under a structured name
+  (`sops encrypt --input-type binary secrets/sa.json`) is also compared byte
+  for byte. Identical to a plaintext version is a violation. A
   different content passes with a warning (below).
 - **Partially encrypted** (one of those three options). Each decrypted value
   is compared, as a string, with every scalar of each plaintext version at any
