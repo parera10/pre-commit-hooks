@@ -49,6 +49,15 @@ func gitOutput(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// blobsOf returns the blob of every version, in order.
+func blobsOf(versions []blobVersion) []string {
+	blobs := make([]string, len(versions))
+	for i, v := range versions {
+		blobs[i] = v.Blob
+	}
+	return blobs
+}
+
 func TestGitRepo(t *testing.T) {
 	t.Run("not_a_repository", func(t *testing.T) {
 		t.Chdir(t.TempDir())
@@ -346,6 +355,55 @@ func TestGitRepo(t *testing.T) {
 		require.Len(t, versions, 1)
 		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:a.yaml"), versions[0].Blob)
 	})
+
+	// log.diffMerges changes what -m means: with combined, dense-combined or
+	// off, history simplification follows a TREESAME merge through one parent
+	// only, and combined raw lines carry the fields in other places.
+	for _, mode := range []string{"combined", "dense-combined", "off"} {
+		t.Run("merged_branch_with_diff_merges_"+mode, func(t *testing.T) {
+			git := gitRepoIn(t)
+			commitPlain(t, git, "a.yaml", "a: 1\n")
+			git("checkout", "-q", "-b", "feat")
+			commitPlain(t, git, "a.yaml", "token: LEAK\n")
+			leak := gitOutput(t, "rev-parse", "HEAD:a.yaml")
+			commitPlain(t, git, "a.yaml", "a: 1\n")
+			git("checkout", "-q", "main")
+			commitPlain(t, git, "other", "x\n")
+			git("merge", "-q", "--no-ff", "feat", "-m", "merge")
+			git("branch", "-q", "-D", "feat")
+			git("config", "log.diffMerges", mode)
+			repo, err := openGitRepo()
+			require.NoError(t, err)
+
+			versions, err := repo.pathVersions("a.yaml")
+
+			require.NoError(t, err)
+			assert.Contains(t, blobsOf(versions), leak)
+		})
+
+		t.Run("hand_resolved_merge_with_diff_merges_"+mode, func(t *testing.T) {
+			git := gitRepoIn(t)
+			commitPlain(t, git, "a.yaml", "a: 1\n")
+			git("checkout", "-q", "-b", "feat")
+			commitPlain(t, git, "a.yaml", "a: feat\n")
+			git("checkout", "-q", "main")
+			commitPlain(t, git, "a.yaml", "a: main\n")
+			cmd := exec.Command("git", "merge", "-q", "feat", "-m", "merge")
+			require.Error(t, cmd.Run(), "the merge must conflict")
+			writeFile(t, "a.yaml", "token: RESOLVED\n")
+			git("add", "a.yaml")
+			git("commit", "-q", "--no-edit")
+			resolved := gitOutput(t, "rev-parse", "HEAD:a.yaml")
+			git("config", "log.diffMerges", mode)
+			repo, err := openGitRepo()
+			require.NoError(t, err)
+
+			versions, err := repo.pathVersions("a.yaml")
+
+			require.NoError(t, err)
+			assert.Contains(t, blobsOf(versions), resolved)
+		})
+	}
 
 	t.Run("errors_never_carry_git_output", func(t *testing.T) {
 		gitRepoIn(t)
