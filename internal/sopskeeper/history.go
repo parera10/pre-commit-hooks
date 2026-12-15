@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 )
 
@@ -34,19 +35,19 @@ type historyChecker struct {
 // plaintext versions are read when a checked file first needs them.
 type deletedCandidate struct {
 	stagedDeletion
-	// name is the rename key of the path (see renameKey).
-	name string
 	// structured is the kind of the path by its name.
 	structured bool
 	// required is set when the HEAD version is plaintext and the file's own
 	// rule requires encrypting it.
 	required bool
 
+	// head is the HEAD version, once headRead is set.
 	head     []byte
 	headRead bool
 
-	// versions have no Format: they are parsed in the format of the file they
-	// are compared with.
+	// versions are the plaintext versions in every ref, once versionsRead is
+	// set. They have no Format: they are parsed in the format of the file
+	// they are compared with.
 	versions     []plainVersion
 	versionsRead bool
 }
@@ -82,12 +83,12 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	deleted, err := h.deletedVersions(file, loaded.Format)
+	deletedVers, err := h.deletedVersions(file, loaded.Format)
 	if err != nil {
 		return nil, nil, err
 	}
-	usesDeleted := len(deleted) > 0
-	versions = append(versions, deleted...)
+	usesDeleted := len(deletedVers) > 0
+	versions = append(versions, deletedVers...)
 	if len(versions) == 0 {
 		return nil, nil, nil
 	}
@@ -186,42 +187,36 @@ func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
 }
 
 // deletedVersions returns the plaintext versions of the staged deletions that
-// count for file, read in format: encrypting and renaming in one commit is no
-// rename to git, because the contents share nothing. A deletion whose HEAD
-// version is plaintext counts when it is a rename of file (see renameKey),
-// whatever its rule and kind, or when its own rule requires encrypting it and
-// it is of the same kind (structured or binary) by its name. Only those
+// count for file, whose format is format: encrypting and renaming in one
+// commit is no rename to git, because the contents share nothing. A deletion
+// counts when its HEAD version is plaintext and either it is a rename of file
+// (see isRename), whatever its rule and kind, or its own rule requires
+// encrypting it and it is of the same kind (see sameKind). Only those
 // deletions are read: an unrelated one costs no git command.
 func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]plainVersion, error) {
 	deleted, err := h.deletedCandidates()
 	if err != nil {
 		return nil, err
 	}
-	name := renameKey(file)
-	var used, unread []*deletedCandidate
+	var unread []*deletedCandidate
 	for _, c := range deleted {
-		renamed := c.name == name
-		sameKind := c.structured == IsStructured(format)
-		switch {
-		case c.required && (renamed || sameKind):
-			used = append(used, c)
-		case renamed && !c.headRead:
+		if !c.headRead && isRename(c.Path, file) {
 			unread = append(unread, c)
-		case renamed && isPlaintext(c.Path, c.head):
-			used = append(used, c)
 		}
 	}
 	if err := h.readHeads(unread); err != nil {
 		return nil, err
 	}
-	for _, c := range unread {
-		if isPlaintext(c.Path, c.head) {
-			used = append(used, c)
-		}
-	}
 
 	var versions []plainVersion
-	for _, c := range used {
+	for _, c := range deleted {
+		counts := c.required && sameKind(c, format)
+		if isRename(c.Path, file) {
+			counts = isPlaintext(c.Path, c.head)
+		}
+		if !counts {
+			continue
+		}
 		if !c.versionsRead {
 			c.versions, err = h.plainVersions(c.Path)
 			if err != nil {
@@ -232,6 +227,22 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 		versions = append(versions, c.versions...)
 	}
 	return versions, nil
+}
+
+// sameKind reports whether c, whose HEAD version has been read, is of the kind
+// of a file in format: both structured or both binary by their names, or c
+// binary by its name and its content valid in format (a kubeconfig of YAML
+// compared with a .yaml file). A PEM key or a token is valid in no structured
+// format.
+func sameKind(c *deletedCandidate, format formats.Format) bool {
+	if c.structured == IsStructured(format) {
+		return true
+	}
+	if !IsStructured(format) {
+		return false
+	}
+	branches, err := storeFor(format).LoadPlainFile(c.head)
+	return err == nil && slices.ContainsFunc(branches, func(b sops.TreeBranch) bool { return len(b) > 0 })
 }
 
 // deletedCandidates returns, once per checker, the staged deletions except
@@ -255,6 +266,8 @@ func (h *historyChecker) findDeletedCandidates() ([]*deletedCandidate, error) {
 	var candidates, ruled []*deletedCandidate
 	var rules []*Rule
 	for _, d := range deletions {
+		// ruleOf also returns nil for these: asked first, so that a skipped
+		// file is told apart from a file without a rule.
 		skip, err := neverChecked(h.cfg, d.Path)
 		if err != nil {
 			return nil, err
@@ -264,7 +277,6 @@ func (h *historyChecker) findDeletedCandidates() ([]*deletedCandidate, error) {
 		}
 		c := &deletedCandidate{
 			stagedDeletion: d,
-			name:           renameKey(d.Path),
 			structured:     IsStructured(formats.FormatForPath(d.Path)),
 		}
 		candidates = append(candidates, c)
@@ -312,10 +324,19 @@ func (h *historyChecker) readHeads(candidates []*deletedCandidate) error {
 // marks it: they do not name the file.
 var sopsNameParts = []string{"yaml", "yml", "json", "env", "ini", "enc", "sops"}
 
+// isRename reports whether to is from renamed: both in the same directory,
+// with the same renameKey. A file of the same name in another directory is
+// no rename: a repository holds many config.yaml and .env files, and moving
+// a directory deletes each plaintext file next to a moved encrypted one.
+func isRename(from, to string) bool {
+	return filepath.Dir(filepath.Clean(from)) == filepath.Dir(filepath.Clean(to)) &&
+		renameKey(from) == renameKey(to)
+}
+
 // renameKey returns what names path for a rename: the parts of its base name
 // between dots, lower-cased and sorted, without sopsNameParts. Renaming
-// k8s/db.yaml to secrets/db.enc.yaml, kubeconfig to kubeconfig.yaml or
-// .env.prod to prod.env keeps the key; db.md and db.enc.yaml differ.
+// db.yaml to db.enc.yaml, kubeconfig to kubeconfig.yaml or .env.prod to
+// prod.env keeps the key; db.md and db.enc.yaml differ.
 func renameKey(path string) string {
 	var parts []string
 	for part := range strings.SplitSeq(strings.ToLower(filepath.Base(path)), ".") {

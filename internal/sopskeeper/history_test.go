@@ -2,6 +2,8 @@ package sopskeeper
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -327,6 +329,62 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// A file of the same name in another directory is no rename: a
+			// monorepo holds many config.yaml, values.yaml and .env files.
+			name:       "same_name_other_directory_not_paired",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^db_'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commitPlain(t, git, "billing/config.yaml", "db_user: app\ndb_port: 5432\n")
+				git("rm", "-q", "-r", "--", "billing")
+				stageEncrypted(t, git, "auth/config.enc.yaml", "db_user: app\ndb_port: 5432\n", formats.Yaml,
+					Options{EncryptedRegex: "^db_"})
+				useSopsKey(t, "")
+				return historyStep{file: "auth/config.enc.yaml"}
+			},
+		},
+		{
+			// git mv of a directory deletes values.yaml next to the moved
+			// values.enc.yaml: the plaintext is moved, not renamed into it.
+			name:       "directory_moved_not_paired",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				writeFile(t, "apps/a/values.yaml", "enabled: true\n")
+				writeFile(t, "apps/a/values.enc.yaml", string(encryptFixture(t, formats.Yaml, []byte("enabled: true\n"), Options{})))
+				git("add", "--", "apps")
+				git("commit", "-q", "-m", "apps")
+				git("mv", "apps", "deploy")
+				useSopsKey(t, "")
+				return historyStep{file: "deploy/a/values.enc.yaml"}
+			},
+		},
+		{
+			// A symbolic link holds the path of its target, not a file.
+			name:       "deleted_symlink_not_paired",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^env$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				require.NoError(t, os.Symlink("prod/settings.yaml", "config.yaml"))
+				git("add", "--", "config.yaml")
+				git("commit", "-q", "-m", "link")
+				git("rm", "-q", "--", "config.yaml")
+				stageEncrypted(t, git, "config.enc.yaml", "env: prod\n", formats.Yaml, Options{EncryptedRegex: "^env$"})
+				useSopsKey(t, "")
+				return historyStep{file: "config.enc.yaml"}
+			},
+		},
+		{
+			// The deleted file is binary by its name, but its content is the
+			// YAML of the encrypted file: the kind comes from the content.
+			name: "required_deletion_structured_content_other_name",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "secrets/kubeconfig", plainSecrets)
+				git("rm", "-q", "--", "secrets/kubeconfig")
+				stageEncrypted(t, git, "secrets/admin.yaml", plainSecrets, formats.Yaml, Options{})
+				return historyStep{file: "secrets/admin.yaml", violations: []Violation{
+					{File: "secrets/admin.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
+				}}
+			},
+		},
+		{
 			// A binary file its rule requires encrypting is deleted under
 			// another name: it is not compared with a structured file, whose
 			// short values it may hold as substrings.
@@ -508,11 +566,12 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 	git := gitRepoIn(t)
 	writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n")
-	var unrelated []string
+	unrelated := []string{"other/db.yaml"}
 	for i := range 5 {
-		path := fmt.Sprintf("docs/%d.md", i)
-		writeFile(t, path, "notes\n")
-		unrelated = append(unrelated, path)
+		unrelated = append(unrelated, fmt.Sprintf("docs/%d.md", i))
+	}
+	for i, path := range unrelated {
+		writeFile(t, path, fmt.Sprintf("notes %d\n", i))
 	}
 	writeFile(t, "db.yaml", plainSecrets)
 	git("add", ".")
@@ -521,7 +580,7 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 	for i, path := range unrelated {
 		unrelatedBlobs[i] = gitOutput(t, "rev-parse", "HEAD:"+path)
 	}
-	git("rm", "-q", "-r", "docs", "db.yaml")
+	git("rm", "-q", "-r", "docs", "other", "db.yaml")
 	stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, Options{})
 
 	cfg, err := LoadConfig(".sops.yaml")
@@ -533,7 +592,7 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 	repo.trace = func(stdin []byte, args []string) {
 		switch args[0] {
 		case "log":
-			logged = append(logged, args[len(args)-1])
+			logged = append(logged, args[slices.Index(args, "--")+1:]...)
 		case "cat-file":
 			catFileInput.Write(stdin)
 		}
@@ -550,32 +609,33 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 	}
 }
 
-func TestRenameKey(t *testing.T) {
+func TestIsRename(t *testing.T) {
 	tests := []struct {
-		name string
-		a, b string
-		same bool
+		name     string
+		from, to string
+		same     bool
 	}{
-		{name: "suffix_rule", a: "k8s/db.yaml", b: "k8s/db.enc.yaml", same: true},
-		{name: "other_directory", a: "k8s/db.yaml", b: "secrets/db.enc.yaml", same: true},
-		{name: "extension_added", a: "clusters/kubeconfig", b: "clusters/kubeconfig.yaml", same: true},
-		{name: "dotenv_variant", a: ".env.prod", b: "prod.env", same: true},
-		{name: "sops_marker", a: "secrets.yaml", b: "secrets.sops.yaml", same: true},
-		{name: "json_enc_suffix", a: "sa.json", b: "sa.json.enc", same: true},
-		{name: "case", a: "DB.yaml", b: "db.enc.yaml", same: true},
-		{name: "only_markers", a: ".env", b: ".env.enc", same: true},
-		{name: "other_extension", a: "db.md", b: "db.enc.yaml", same: false},
-		{name: "other_name", a: "docs/notes.md", b: "app.enc.yaml", same: false},
-		{name: "binary_extension_kept", a: "tls.key", b: "tls.yaml", same: false},
-		{name: "marker_against_name", a: ".env", b: "app.env", same: false},
+		{name: "suffix_rule", from: "k8s/db.yaml", to: "k8s/db.enc.yaml", same: true},
+		{name: "other_directory", from: "k8s/db.yaml", to: "secrets/db.enc.yaml", same: false},
+		{name: "root_directory", from: "db.yaml", to: "./db.enc.yaml", same: true},
+		{name: "extension_added", from: "clusters/kubeconfig", to: "clusters/kubeconfig.yaml", same: true},
+		{name: "dotenv_variant", from: ".env.prod", to: "prod.env", same: true},
+		{name: "sops_marker", from: "secrets.yaml", to: "secrets.sops.yaml", same: true},
+		{name: "json_enc_suffix", from: "sa.json", to: "sa.json.enc", same: true},
+		{name: "case", from: "DB.yaml", to: "db.enc.yaml", same: true},
+		{name: "only_markers", from: ".env", to: ".env.enc", same: true},
+		{name: "other_extension", from: "db.md", to: "db.enc.yaml", same: false},
+		{name: "other_name", from: "docs/notes.md", to: "app.enc.yaml", same: false},
+		{name: "binary_extension_kept", from: "tls.key", to: "tls.yaml", same: false},
+		{name: "marker_against_name", from: ".env", to: "app.env", same: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			same := renameKey(tt.a) == renameKey(tt.b)
+			same := isRename(tt.from, tt.to)
 
-			assert.Equal(t, tt.same, same, "%q -> %q, %q -> %q", tt.a, renameKey(tt.a), tt.b, renameKey(tt.b))
+			assert.Equal(t, tt.same, same, "%q -> %q, %q -> %q", tt.from, renameKey(tt.from), tt.to, renameKey(tt.to))
 		})
 	}
 }

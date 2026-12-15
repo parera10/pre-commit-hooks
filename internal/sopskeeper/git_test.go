@@ -327,6 +327,22 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, []stagedDeletion{{Path: "a.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:a.yaml")}}, deletions)
 	})
 
+	t.Run("staged_deletions_skip_symlinks", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, "a.yaml", "v1")
+		require.NoError(t, os.Symlink("a.yaml", "link.yaml"))
+		git("add", "a.yaml", "link.yaml")
+		git("commit", "-q", "-m", "files")
+		git("rm", "-q", "a.yaml", "link.yaml")
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+
+		deletions, err := repo.stagedDeletions()
+
+		require.NoError(t, err)
+		assert.Equal(t, []stagedDeletion{{Path: "a.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:a.yaml")}}, deletions)
+	})
+
 	t.Run("signature_config", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, "a.yaml", "v1")

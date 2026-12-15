@@ -27,6 +27,10 @@ var (
 // another repository, never a file of this one.
 const gitlinkMode = "160000"
 
+// symlinkMode is the mode of a symbolic link. Its object holds the path of the
+// target, not the content of a file.
+const symlinkMode = "120000"
+
 // gitError is a failed git command. It reads as errGit and keeps only the
 // exit status: the stderr of git is dropped on purpose.
 type gitError struct {
@@ -212,8 +216,9 @@ func (g *gitRepo) headBlob(path string) (string, bool, error) {
 }
 
 // stagedDeletions lists the files the index deletes relative to HEAD, with
-// their blob at HEAD, in one command. A removed submodule is skipped: its
-// object is a commit of another repository.
+// their blob at HEAD, in one command. A removed submodule is skipped, its
+// object is a commit of another repository, and so is a symbolic link, whose
+// object is the path of its target.
 func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=D")
 	if err != nil {
@@ -231,7 +236,7 @@ func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
 			return nil, errGit
 		}
 		mode, blob := fields[0], fields[2]
-		if mode == gitlinkMode || isNullID(blob) {
+		if mode == gitlinkMode || mode == symlinkMode || isNullID(blob) {
 			continue
 		}
 		deletions = append(deletions, stagedDeletion{Path: path, Blob: blob})
