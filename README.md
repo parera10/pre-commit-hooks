@@ -153,8 +153,9 @@ it and it has no sops marks. Two sources count:
    last version is plaintext and the current `.sops.yaml` would require it to
    be encrypted (encrypting and renaming at once, `secrets.yaml` to
    `secrets.enc.yaml`, is not a rename for git). It is compared with every
-   staged encrypted file of the same kind (structured format, or binary). A
-   removed submodule is not a file and never counts.
+   staged encrypted file, read in that file's format whatever the name of the
+   deleted one (`kubeconfig` renamed to `kubeconfig.yaml`). A removed
+   submodule is not a file and never counts.
 
 What is compared depends on the options stored in the encrypted file's own
 `sops:` block (what was really encrypted), not on the current rule:

@@ -3,8 +3,6 @@ package sopskeeper
 import (
 	"fmt"
 	"os"
-
-	"github.com/getsops/sops/v3/cmd/sops/formats"
 )
 
 // Warning is a file encrypted as a whole that differs from every plaintext
@@ -31,7 +29,6 @@ type historyChecker struct {
 // deletedCandidate is a file the index deletes, whose HEAD version is
 // plaintext and would have to be encrypted.
 type deletedCandidate struct {
-	structured bool
 	// versions have no Format: they are parsed in the format of the file they
 	// are compared with.
 	versions []plainVersion
@@ -42,9 +39,10 @@ func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exception
 }
 
 // Check compares file with its plaintext versions: those of its own path in
-// every ref and those of the staged deletions of the same kind (structured or
-// binary). The file is decrypted only when there is at least one and the
-// exceptions do not cover the whole file. Matches they cover are dropped.
+// every ref and those of the staged deletions, whatever their kind
+// (structured or binary): every version is parsed as file is. The file is
+// decrypted only when there is at least one and the exceptions do not cover
+// the whole file. Matches they cover are dropped.
 func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	rule, err := ruleOf(h.cfg, file)
 	if err != nil {
@@ -72,12 +70,9 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	usesDeleted := false
+	usesDeleted := len(deleted) > 0
 	for _, c := range deleted {
-		if c.structured == IsStructured(loaded.Format) {
-			usesDeleted = true
-			versions = append(versions, c.versions...)
-		}
+		versions = append(versions, c.versions...)
 	}
 	if len(versions) == 0 {
 		return nil, nil, nil
@@ -229,10 +224,7 @@ func (h *historyChecker) findDeletedCandidates() ([]deletedCandidate, error) {
 		if err != nil {
 			return nil, err
 		}
-		candidates = append(candidates, deletedCandidate{
-			structured: IsStructured(formats.FormatForPath(d.Path)),
-			versions:   versions,
-		})
+		candidates = append(candidates, deletedCandidate{versions: versions})
 	}
 	return candidates, nil
 }

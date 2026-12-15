@@ -241,14 +241,28 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
-			// The deleted YAML file holds the bytes of the binary one, but a
-			// structured file is not compared with a binary one.
+			// Issue #4: the kind of the deleted file comes from its name, the
+			// kind of the encrypted file from its content; neither filters.
+			name: "renamed_from_binary_name_to_structured",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "secrets/kubeconfig", plainSecrets)
+				git("rm", "-q", "--", "secrets/kubeconfig")
+				stageEncrypted(t, git, "secrets/kubeconfig.yaml", plainSecrets, formats.Yaml, Options{})
+				return historyStep{file: "secrets/kubeconfig.yaml", violations: []Violation{
+					{File: "secrets/kubeconfig.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
+				}}
+			},
+		},
+		{
+			// The deleted YAML file holds the bytes of the binary one.
 			name: "deleted_other_kind",
 			setup: func(t *testing.T, git func(...string)) historyStep {
-				commitPlain(t, git, "secrets/app.yaml", plainSecrets)
+				commit := commitPlain(t, git, "secrets/app.yaml", plainSecrets)
 				git("rm", "-q", "--", "secrets/app.yaml")
 				stageEncrypted(t, git, "secrets/app.bin", plainSecrets, formats.Binary, Options{})
-				return historyStep{file: "secrets/app.bin"}
+				return historyStep{file: "secrets/app.bin", violations: []Violation{
+					{File: "secrets/app.bin", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/app.yaml"},
+				}}
 			},
 		},
 		{
