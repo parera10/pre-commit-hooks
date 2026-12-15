@@ -326,7 +326,8 @@ a configuration error (an unreadable `.sops.yaml`, a `path_regex` or option
 regex that does not compile, a rule with more than one partial-encryption
 option, `--config` without a path, an unknown flag), a file that cannot be
 read, a file sops cannot walk (an encrypted file with a non-string key, an
-integer of 2^63 or more), or active sops auditing. Errors name the file but never quote its content.
+integer of 2^63 or more), or active sops auditing. Errors name the file but
+never quote its content.
 With `--check-history`, code `2` also covers: not inside a git repository or
 git failing (`--check-history needs a git repository`, `git failed while
 reading history`), a shallow clone (`--check-history needs the full git
