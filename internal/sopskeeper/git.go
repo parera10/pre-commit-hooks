@@ -114,12 +114,15 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 }
 
 // pathVersions lists the versions of path in every ref, newest first, one per
-// blob (with its newest commit). Merge commits count (-m): a conflict resolved
-// by hand yields a blob no other commit holds. Deletions and submodule entries
-// are skipped. A repository without commits has none.
+// blob (with its newest commit). Merge commits count, diffed against each
+// parent: a conflict resolved by hand yields a blob no other commit holds.
+// --full-history keeps the commits of a merged branch that a merge TREESAME to
+// one parent would hide, and --diff-merges=separate overrides log.diffMerges,
+// which would change what -m means. Deletions and submodule entries are
+// skipped. A repository without commits has none.
 func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
-	out, err := g.run(nil, "log", "--all", "-m", "--no-renames", "--no-abbrev",
-		"--format=commit %H", "--raw", "--", path)
+	out, err := g.run(nil, "log", "--all", "--full-history", "--diff-merges=separate",
+		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "--", path)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +140,7 @@ func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
 		// ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
 		meta, _, _ := strings.Cut(line, "\t")
 		fields := strings.Fields(meta)
-		if len(fields) < 5 || commit == "" {
+		if len(fields) != 5 || commit == "" {
 			return nil, errGit
 		}
 		mode, blob := fields[1], fields[3]

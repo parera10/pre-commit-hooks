@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
@@ -338,6 +339,20 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, "sops-keeper: --config needs a path\n", stderr)
 	})
 
+	t.Run("mistyped_flag", func(t *testing.T) {
+		files := map[string][]byte{"k8s/.sops.yaml": []byte(runUnanchored), "k8s/secret.yaml": []byte("user: x\n")}
+		code, stderr := runIn(t, "", files, nil, "--conifg", "k8s/.sops.yaml", "k8s/secret.yaml")
+		assert.Equal(t, 2, code)
+		assert.Equal(t, "sops-keeper: unknown flag: --conifg (put -- before a file whose name starts with --)\n", stderr)
+	})
+
+	t.Run("file_named_like_a_flag", func(t *testing.T) {
+		files := map[string][]byte{"--db.yaml": []byte("user: x\n")}
+		code, stderr := runIn(t, runCatchAll, files, nil, "--require-all", "--db.yaml")
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "--db.yaml: file is not encrypted (rule 1 of .sops.yaml)\n", stderr)
+	})
+
 	t.Run("config_flag", func(t *testing.T) {
 		files := map[string][]byte{"conf/custom.yaml": []byte(runUnanchored), "secrets/db.yaml": []byte("user: x\n")}
 		code, stderr := runIn(t, "", files, nil, "--config", "conf/custom.yaml", "secrets/db.yaml")
@@ -548,8 +563,10 @@ func TestRunCheckHistory(t *testing.T) {
 
 func TestParseArgs(t *testing.T) {
 	tests := []struct {
-		name    string
-		args    []string
+		name string
+		args []string
+		// onDisk are the arguments that exist as files.
+		onDisk  []string
 		want    cliArgs
 		wantErr error
 	}{
@@ -594,6 +611,27 @@ func TestParseArgs(t *testing.T) {
 			want: cliArgs{files: []string{"a.yaml", "--require-all"}},
 		},
 		{
+			name:    "mistyped_flag",
+			args:    []string{"--conifg", "k8s/.sops.yaml", "a.yaml"},
+			wantErr: errUnknownFlag,
+		},
+		{
+			name:    "mistyped_flag_after_known_flags",
+			args:    []string{"--require-all", "--check-histroy", "a.yaml"},
+			wantErr: errUnknownFlag,
+		},
+		{
+			name:    "mistyped_flag_with_equals",
+			args:    []string{"--conifg=k8s/.sops.yaml", "a.yaml"},
+			wantErr: errUnknownFlag,
+		},
+		{
+			name:   "dash_dash_file_on_disk",
+			args:   []string{"--y.yaml", "a.yaml"},
+			onDisk: []string{"--y.yaml"},
+			want:   cliArgs{files: []string{"--y.yaml", "a.yaml"}},
+		},
+		{
 			name:    "config_without_path",
 			args:    []string{"--config"},
 			wantErr: errConfigWithoutPath,
@@ -609,7 +647,9 @@ func TestParseArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := parseArgs(tt.args)
+			exists := func(name string) bool { return slices.Contains(tt.onDisk, name) }
+
+			got, err := parseArgs(tt.args, exists)
 
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)

@@ -20,6 +20,12 @@ const (
 // errConfigWithoutPath is a --config flag with no path after it.
 var errConfigWithoutPath = errors.New("--config needs a path")
 
+// errUnknownFlag is an argument that looks like a mistyped flag.
+var errUnknownFlag = errors.New("unknown flag")
+
+// flagPrefix starts every flag of the hook.
+const flagPrefix = "--"
+
 // auditConfigPath is the file whose presence turns the sops audit on; tests
 // point it elsewhere.
 var auditConfigPath = "/etc/sops/audit.yaml"
@@ -27,7 +33,7 @@ var auditConfigPath = "/etc/sops/audit.yaml"
 // Run is the hook: args are the command line without the program name. It
 // writes what it finds to stderr and returns the exit code.
 func Run(args []string, stderr io.Writer, getenv func(string) string) int {
-	cli, err := parseArgs(args)
+	cli, err := parseArgs(args, fileExists)
 	if err != nil {
 		fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 		return exitError
@@ -107,8 +113,11 @@ type cliArgs struct {
 // parseArgs reads --require-all, --check-history, --config <path>,
 // --config=<path> and -- up to the first other argument, which starts the
 // files. Only those flags are known, so a staged file whose name starts with
-// "-" is never taken for one.
-func parseArgs(args []string) (cliArgs, error) {
+// "-" is never taken for one. An argument before the files that starts with
+// "--" and does not exist is a mistyped flag, not a file: pre-commit only
+// passes files that exist, and taking it for one would silently drop the
+// flag. exists reports whether a file exists.
+func parseArgs(args []string, exists func(string) bool) (cliArgs, error) {
 	var cli cliArgs
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -133,12 +142,21 @@ func parseArgs(args []string) (cliArgs, error) {
 				return cliArgs{}, errConfigWithoutPath
 			}
 			cli.config = value
+		case strings.HasPrefix(arg, flagPrefix) && !exists(arg):
+			return cliArgs{}, fmt.Errorf("%w: %s (put -- before a file whose name starts with --)", errUnknownFlag, arg)
 		default:
 			cli.files = args[i:]
 			return cli, nil
 		}
 	}
 	return cli, nil
+}
+
+// fileExists reports whether name exists, without following a symbolic link:
+// a staged link counts even when its target is missing.
+func fileExists(name string) bool {
+	_, err := os.Lstat(name)
+	return err == nil
 }
 
 // checkFiles checks every file in order and prints its violations together.

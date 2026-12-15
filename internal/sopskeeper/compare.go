@@ -101,7 +101,8 @@ func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
 
 // partialLeaks returns, for every secret of d with a value, the first version
 // that holds that value as a scalar, as a comment, or (when the version does
-// not load in its format) anywhere in its text.
+// not load in its format) anywhere in its text. A value of only whitespace is
+// no secret: it would match every empty scalar and bare comment.
 func partialLeaks(d decryptedFile, versions []plainVersion) []leak {
 	type index struct {
 		loaded loadedVersion
@@ -121,16 +122,15 @@ func partialLeaks(d decryptedFile, versions []plainVersion) []leak {
 
 	var leaks []leak
 	for _, secret := range d.Secrets {
-		if secret.Value == "" {
+		trimmed := strings.TrimSpace(secret.Value)
+		if trimmed == "" {
 			continue
 		}
 		for i, v := range versions {
 			ix := indexOf(i)
-			held := ix.texts[secret.Value] || ix.texts[strings.TrimSpace(secret.Value)]
+			held := ix.texts[secret.Value] || ix.texts[trimmed]
 			if !ix.loaded.ok {
-				trimmed := strings.TrimSpace(secret.Value)
-				held = bytes.Contains(v.Data, []byte(secret.Value)) ||
-					(trimmed != "" && bytes.Contains(v.Data, []byte(trimmed)))
+				held = bytes.Contains(v.Data, []byte(secret.Value)) || bytes.Contains(v.Data, []byte(trimmed))
 			}
 			if held {
 				leaks = append(leaks, leak{Secret: secret, Version: v})

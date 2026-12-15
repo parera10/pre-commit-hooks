@@ -55,7 +55,10 @@ in plaintext (it decrypts with your sops keys, read the
 
 The three flags combine freely. Only these flags are read, before the first
 file name; everything else is a file name (pre-commit passes the staged
-files), even one that starts with `-`, and `--` ends the flags. To skip files
+files), even one that starts with `-`, and `--` ends the flags. Before the
+first file name, an argument that starts with `--` and is not an existing file
+is a mistyped flag (`--conifg`): the hook exits with code 2 instead of taking
+it for a file and silently running without the flag. To skip files
 use the standard `exclude:` of pre-commit; the files of git and pre-commit are
 never checked: the `.sops.yaml` in use, `.sops-keeper.yaml`,
 `.pre-commit-config.yaml`, `.gitmodules`, `.mailmap` and
@@ -205,10 +208,11 @@ history:
 ```
 
 `file` is the path relative to the repository root, `key` is the key path as
-printed (`a:b:c`, matched exactly) and `reason` is required and not empty. An
-entry without `key` covers every match of the file, the warning included; it is
-the only way to cover a key printed as `(unprintable key)`, which stands for
-any key that cannot be printed and so is not accepted in `key`. An entry that
+printed (`a:b:c`, or `(root)` for a top-level comment, matched exactly) and
+`reason` is required and not empty. An entry without `key` covers every match
+of the file, the warning included; it is the only way to cover a key printed
+as `(unprintable key)`, which stands for any key that cannot be printed and so
+is not accepted in `key`. An entry that
 matches nothing is not an error. A file that does not parse, an unknown field,
 an entry without `file` or `reason`, or a `key` with `(unprintable key)` makes
 the hook exit with code 2.
@@ -320,10 +324,10 @@ and rotate it.
 Exit codes: `0` no violations, `1` violations, `2` the check could not run:
 a configuration error (an unreadable `.sops.yaml`, a `path_regex` or option
 regex that does not compile, a rule with more than one partial-encryption
-option, `--config` without a path), a file that cannot be read, a file sops
-cannot walk (an encrypted file with a non-string key, an integer of 2^63 or
-more),
-or active sops auditing. Errors name the file but never quote its content.
+option, `--config` without a path, an unknown flag), a file that cannot be
+read, a file sops cannot walk (an encrypted file with a non-string key, an
+integer of 2^63 or more), or active sops auditing. Errors name the file but
+never quote its content.
 With `--check-history`, code `2` also covers: not inside a git repository or
 git failing (`--check-history needs a git repository`, `git failed while
 reading history`), a shallow clone (`--check-history needs the full git
