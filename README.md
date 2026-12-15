@@ -123,9 +123,13 @@ The six partial-encryption options are honoured (`unencrypted_suffix`,
 `unencrypted_comment_regex`, `encrypted_comment_regex`). As in sops, they only
 apply to YAML, JSON, dotenv and INI; any other file is binary and encrypted
 whole. An encrypted binary file holds a single `data` key with the whole file
-`ENC[...]`: a `data` pasted in clear, or a key added next to it, is reported
-as edited by hand. A sops JSON file saved under a binary name (encrypted with
-`--input-type json`, such as `secrets.json.enc`) is checked as JSON.
+`ENC[...]`. Anything else under a binary name is checked as JSON: a sops JSON
+file saved under a binary name (encrypted with `--input-type json`, such as
+`secrets.json.enc`), or a binary file edited by hand. So a `data` pasted in
+clear is reported, and so is a key added next to it, unless its name ends in
+the unencrypted suffix (`_unencrypted` by default), as in any sops file. A
+JSON file whose only key is `data` cannot be told from a binary file and is
+read as one.
 
 ### Credentials leaked in git history
 
