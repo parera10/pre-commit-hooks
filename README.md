@@ -150,12 +150,18 @@ it and it has no sops marks. Two sources count:
 
 1. Every version of the same path.
 2. Every version of a file that the index deletes in the same commit, when its
-   last version is plaintext and the current `.sops.yaml` would require it to
-   be encrypted (encrypting and renaming at once, `secrets.yaml` to
-   `secrets.enc.yaml`, is not a rename for git). It is compared with every
-   staged encrypted file, read in that file's format whatever the name of the
-   deleted one (`kubeconfig` renamed to `kubeconfig.yaml`). A removed
-   submodule is not a file and never counts.
+   last version is plaintext (encrypting and renaming at once, `secrets.yaml`
+   to `secrets.enc.yaml`, is not a rename for git), and either:
+   - the current `.sops.yaml` would require it to be encrypted at its own
+     path: it is compared with every staged encrypted file;
+   - or the staged encrypted file is new in this commit, and the deleted
+     content would have to be encrypted at its path: a single
+     `path_regex: \.enc\.yaml$` rule never covers `secrets.yaml`, but it
+     covers the content once it is at `secrets.enc.yaml`.
+
+   Every version is read in the format of the encrypted file, whatever the
+   name of the deleted one (`kubeconfig` renamed to `kubeconfig.yaml`). A
+   removed submodule is not a file and never counts.
 
 What is compared depends on the options stored in the encrypted file's own
 `sops:` block (what was really encrypted), not on the current rule:
@@ -227,6 +233,9 @@ The hook does not see:
   plaintext history, and the deleted old path was already encrypted);
 - a plaintext file deleted in one commit and its encrypted version added under
   another name in a later one;
+- a plaintext file that its own path does not require encrypting, deleted
+  while its values move into an encrypted file that already existed (only a
+  file new in the commit is taken as the other side of a rename);
 - values left in the clear in an earlier encrypted version of the file: only
   plaintext versions are compared, so if an older rule left a value
   unencrypted (`encrypted_regex: ^token$` with an `apikey` next to it) and a

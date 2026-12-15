@@ -229,15 +229,60 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
-			// README.md is binary to sops, as the encrypted file, and holds its
-			// content; the catch-all rule does not require encrypting it.
-			name:       "deleted_unrelated_readme",
+			// The catch-all rule does not require encrypting README.md, but its
+			// content, at the path of the new encrypted file, would have to be
+			// encrypted: it is the plaintext side of a rename.
+			name:       "deleted_without_rule_into_new_file",
+			sopsConfig: secretsThenAll,
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "README.md", "s3cret")
+				git("rm", "-q", "--", "README.md")
+				stageEncrypted(t, git, "secrets/app.bin", "s3cret", formats.Binary, Options{})
+				return historyStep{file: "secrets/app.bin", violations: []Violation{
+					{File: "secrets/app.bin", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "README.md"},
+				}}
+			},
+		},
+		{
+			// A file encrypted before this commit is no rename target: a
+			// deletion its own rule does not require encrypting is not used.
+			name:       "deleted_without_rule_into_existing_file",
 			sopsConfig: secretsThenAll,
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, "README.md", "s3cret")
+				stageEncrypted(t, git, "secrets/app.bin", "0ld", formats.Binary, Options{})
+				git("commit", "-q", "-m", "encrypted")
 				git("rm", "-q", "--", "README.md")
 				stageEncrypted(t, git, "secrets/app.bin", "s3cret", formats.Binary, Options{})
+				useSopsKey(t, "")
 				return historyStep{file: "secrets/app.bin"}
+			},
+		},
+		{
+			// Issue #3: a single suffix rule never covers the plaintext name.
+			name:       "renamed_into_suffix_rule",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "k8s/db.yaml", plainSecrets)
+				git("rm", "-q", "--", "k8s/db.yaml")
+				stageEncrypted(t, git, "k8s/db.enc.yaml", plainSecrets, formats.Yaml, partial)
+				return historyStep{file: "k8s/db.enc.yaml", violations: []Violation{
+					{File: "k8s/db.enc.yaml", Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit, Source: "k8s/db.yaml"},
+				}}
+			},
+		},
+		{
+			// The rule of the new file selects what to encrypt and the deleted
+			// file holds nothing it selects: it would not have to be encrypted
+			// there, so it is not compared.
+			name:       "deleted_without_rule_not_required_by_new_file_rule",
+			sopsConfig: "creation_rules:\n  - encrypted_regex: '^token$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commitPlain(t, git, "notes.yaml", "user: s3cret\n")
+				git("rm", "-q", "--", "notes.yaml")
+				stageEncrypted(t, git, "app.yaml", "token: s3cret\n", formats.Yaml, partial)
+				useSopsKey(t, "")
+				return historyStep{file: "app.yaml"}
 			},
 		},
 		{
@@ -404,10 +449,10 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 		}
 	}
 
-	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
+	deletions, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
 
 	require.NoError(t, err)
-	assert.Empty(t, candidates) // every HEAD version is encrypted
+	assert.Empty(t, deletions.required) // every HEAD version is encrypted
 	assert.Equal(t, []string{"diff", "cat-file"}, commands)
 	assert.ElementsMatch(t, heads, strings.Fields(catFileInput))
 }

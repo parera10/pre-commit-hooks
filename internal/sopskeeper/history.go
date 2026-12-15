@@ -3,6 +3,7 @@ package sopskeeper
 import (
 	"fmt"
 	"os"
+	"sync"
 )
 
 // Warning is a file encrypted as a whole that differs from every plaintext
@@ -19,30 +20,53 @@ type historyChecker struct {
 	requireAll bool
 	ex         Exceptions
 
-	// deleted holds the staged deletions that count as plaintext versions of
-	// other files, computed by the first Check.
-	deleted     []deletedCandidate
-	deletedErr  error
-	deletedDone bool
+	// deletions sorts the staged deletions, once, on the first Check.
+	deletions func() (sortedDeletions, error)
+	// otherCandidates reads the deletions of sortedDeletions.others, once,
+	// on the first Check of a file that is new in this commit.
+	otherCandidates func() ([]*deletedCandidate, error)
+}
+
+// sortedDeletions are the files the index deletes, sorted by their own rule.
+type sortedDeletions struct {
+	// required are the candidates whose HEAD version is plaintext and that
+	// their own rule requires encrypting: they count for every checked file.
+	required []*deletedCandidate
+	// others are the rest, except the files the hook never checks. Their HEAD
+	// version is not read until a file new in this commit needs them.
+	others []stagedDeletion
 }
 
 // deletedCandidate is a file the index deletes, whose HEAD version is
-// plaintext and would have to be encrypted.
+// plaintext.
 type deletedCandidate struct {
-	// versions have no Format: they are parsed in the format of the file they
-	// are compared with.
-	versions []plainVersion
+	// head is the HEAD version.
+	head []byte
+	// versions returns, once, its plaintext versions in every ref. They have
+	// no Format: they are parsed in the format of the file they are compared
+	// with.
+	versions func() ([]plainVersion, error)
 }
 
 func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions) *historyChecker {
-	return &historyChecker{repo: repo, cfg: cfg, requireAll: requireAll, ex: ex}
+	h := &historyChecker{repo: repo, cfg: cfg, requireAll: requireAll, ex: ex}
+	h.deletions = sync.OnceValues(h.findDeletedCandidates)
+	h.otherCandidates = sync.OnceValues(h.readOtherCandidates)
+	return h
+}
+
+// newCandidate returns the candidate of d, whose HEAD version is head.
+func (h *historyChecker) newCandidate(d stagedDeletion, head []byte) *deletedCandidate {
+	return &deletedCandidate{
+		head:     head,
+		versions: sync.OnceValues(func() ([]plainVersion, error) { return h.plainVersions(d.Path) }),
+	}
 }
 
 // Check compares file with its plaintext versions: those of its own path in
-// every ref and those of the staged deletions, whatever their kind
-// (structured or binary): every version is parsed as file is. The file is
-// decrypted only when there is at least one and the exceptions do not cover
-// the whole file. Matches they cover are dropped.
+// every ref and those of the staged deletions that count for it (see
+// deletedVersions). The file is decrypted only when there is at least one and
+// the exceptions do not cover the whole file. Matches they cover are dropped.
 func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	rule, err := ruleOf(h.cfg, file)
 	if err != nil {
@@ -66,14 +90,12 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	deleted, err := h.deletedCandidates()
+	deleted, err := h.deletedVersions(file, rule)
 	if err != nil {
 		return nil, nil, err
 	}
 	usesDeleted := len(deleted) > 0
-	for _, c := range deleted {
-		versions = append(versions, c.versions...)
-	}
+	versions = append(versions, deleted...)
 	if len(versions) == 0 {
 		return nil, nil, nil
 	}
@@ -171,62 +193,133 @@ func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
 	return versions, nil
 }
 
-// deletedCandidates returns, once per checker, the staged deletions whose
-// HEAD version is plaintext and would have to be encrypted, with their
-// plaintext versions: encrypting and renaming in one commit is no rename to
-// git, because the contents share nothing.
-func (h *historyChecker) deletedCandidates() ([]deletedCandidate, error) {
-	if h.deletedDone {
-		return h.deleted, h.deletedErr
-	}
-	h.deletedDone = true
-	h.deleted, h.deletedErr = h.findDeletedCandidates()
-	return h.deleted, h.deletedErr
-}
-
-func (h *historyChecker) findDeletedCandidates() ([]deletedCandidate, error) {
-	deletions, err := h.repo.stagedDeletions()
+// deletedVersions returns the plaintext versions of the staged deletions that
+// count for file, whose rule is rule: encrypting and renaming in one commit is
+// no rename to git, because the contents share nothing. A deletion counts when
+// its own rule requires encrypting its HEAD version, or, if file is new in
+// this commit (the other side of a rename), when its HEAD version would have
+// to be encrypted at the path of file. The kind of either file (structured or
+// binary) does not matter: every version is parsed as file is.
+func (h *historyChecker) deletedVersions(file string, rule *Rule) ([]plainVersion, error) {
+	deletions, err := h.deletions()
 	if err != nil {
 		return nil, err
 	}
-	// The path rules most deletions out; the HEAD versions of the others are
-	// read together, so the cost does not grow with the number of deletions.
-	var ruled []stagedDeletion
-	var rules []*Rule
-	for _, d := range deletions {
-		rule, err := ruleOf(h.cfg, d.Path)
-		if err != nil {
+	var versions []plainVersion
+	add := func(c *deletedCandidate) error {
+		v, err := c.versions()
+		versions = append(versions, v...)
+		return err
+	}
+	for _, c := range deletions.required {
+		if err := add(c); err != nil {
 			return nil, err
 		}
-		if rule != nil {
-			ruled = append(ruled, d)
-			rules = append(rules, rule)
-		}
 	}
-	blobs := make([]string, len(ruled))
-	for i, d := range ruled {
-		blobs[i] = d.Blob
+	if len(deletions.others) == 0 {
+		return versions, nil
 	}
-	contents, err := h.repo.readBlobs(blobs)
+	_, atHead, err := h.repo.headBlob(file)
 	if err != nil {
 		return nil, err
 	}
-	var candidates []deletedCandidate
-	for i, d := range ruled {
-		required, err := requiresEncryption(d.Path, contents[d.Blob], rules[i], h.requireAll)
+	if atHead {
+		return versions, nil
+	}
+	others, err := h.otherCandidates()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range others {
+		required, err := requiresEncryption(file, c.head, rule, h.requireAll)
 		if err != nil {
 			return nil, err
 		}
 		if !required {
 			continue
 		}
-		versions, err := h.plainVersions(d.Path)
-		if err != nil {
+		if err := add(c); err != nil {
 			return nil, err
 		}
-		candidates = append(candidates, deletedCandidate{versions: versions})
+	}
+	return versions, nil
+}
+
+// findDeletedCandidates sorts the staged deletions by their own rule. The path
+// rules most deletions out of required; the HEAD versions of the rest of them
+// are read together, so the cost does not grow with the number of deletions.
+func (h *historyChecker) findDeletedCandidates() (sortedDeletions, error) {
+	deletions, err := h.repo.stagedDeletions()
+	if err != nil {
+		return sortedDeletions{}, err
+	}
+	var sorted sortedDeletions
+	var ruled []stagedDeletion
+	var rules []*Rule
+	for _, d := range deletions {
+		skip, err := neverChecked(h.cfg, d.Path)
+		if err != nil {
+			return sortedDeletions{}, err
+		}
+		if skip {
+			continue
+		}
+		rule, err := ruleOf(h.cfg, d.Path)
+		if err != nil {
+			return sortedDeletions{}, err
+		}
+		if rule == nil {
+			sorted.others = append(sorted.others, d)
+			continue
+		}
+		ruled = append(ruled, d)
+		rules = append(rules, rule)
+	}
+	contents, err := h.repo.readBlobs(blobsOfDeletions(ruled))
+	if err != nil {
+		return sortedDeletions{}, err
+	}
+	for i, d := range ruled {
+		required, err := requiresEncryption(d.Path, contents[d.Blob], rules[i], h.requireAll)
+		if err != nil {
+			return sortedDeletions{}, err
+		}
+		if required {
+			sorted.required = append(sorted.required, h.newCandidate(d, contents[d.Blob]))
+		} else {
+			sorted.others = append(sorted.others, d)
+		}
+	}
+	return sorted, nil
+}
+
+// readOtherCandidates reads the HEAD versions of the deletions not required
+// by their own rule, together, and keeps the plaintext ones.
+func (h *historyChecker) readOtherCandidates() ([]*deletedCandidate, error) {
+	deletions, err := h.deletions()
+	if err != nil {
+		return nil, err
+	}
+	contents, err := h.repo.readBlobs(blobsOfDeletions(deletions.others))
+	if err != nil {
+		return nil, err
+	}
+	var candidates []*deletedCandidate
+	for _, d := range deletions.others {
+		if head := contents[d.Blob]; isPlaintext(d.Path, head) {
+			candidates = append(candidates, h.newCandidate(d, head))
+		}
 	}
 	return candidates, nil
+}
+
+// blobsOfDeletions returns the HEAD blob of every deletion, in order.
+func blobsOfDeletions(deletions []stagedDeletion) []string {
+	blobs := make([]string, len(deletions))
+	for i, d := range deletions {
+		blobs[i] = d.Blob
+	}
+	return blobs
 }
 
 // ruleOf returns the rule of path, or nil when it has none or is a file the
