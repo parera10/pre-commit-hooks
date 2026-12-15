@@ -160,11 +160,18 @@ it and it has no sops marks. Two sources count:
 
 1. Every version of the same path.
 2. Every version of a file that the index deletes in the same commit, when its
-   last version is plaintext and the current `.sops.yaml` would require it to
-   be encrypted (encrypting and renaming at once, `secrets.yaml` to
-   `secrets.enc.yaml`, is not a rename for git). It is compared with every
-   staged encrypted file of the same kind (structured format, or binary). A
-   removed submodule is not a file and never counts.
+   last version is plaintext (encrypting and renaming at once, `secrets.yaml`
+   to `secrets.enc.yaml`, is not a rename for git), and either:
+   - its name is the encrypted file's name once the parts that only tell sops
+     how to read it are dropped (`.yaml`, `.yml`, `.json`, `.env`, `.ini`,
+     `.enc`, `.sops`), in any directory and whatever its rule or kind:
+     `db.yaml` and `db.enc.yaml`, `kubeconfig` and `kubeconfig.yaml`,
+     `.env.prod` and `prod.env`;
+   - or the current `.sops.yaml` would require it to be encrypted, and it is
+     of the same kind as the encrypted file (structured format, or binary).
+
+   Other deletions are not read. A removed submodule is not a file and never
+   counts.
 
 What is compared depends on the options stored in the encrypted file's own
 `sops:` block (what was really encrypted), not on the current rule:
@@ -239,6 +246,9 @@ The hook does not see:
   plaintext history, and the deleted old path was already encrypted);
 - a plaintext file deleted in one commit and its encrypted version added under
   another name in a later one;
+- a plaintext file renamed and encrypted in one commit under a name that
+  differs by more than those parts (`tls.key` to `tls.yaml`), when its own
+  path does not require encrypting it or its kind changes;
 - values left in the clear in an earlier encrypted version of the file: only
   plaintext versions are compared, so if an older rule left a value
   unencrypted (`encrypted_regex: ^token$` with an `apikey` next to it) and a

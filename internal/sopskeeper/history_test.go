@@ -254,6 +254,94 @@ func TestHistoryChecker(t *testing.T) {
 			},
 		},
 		{
+			// A single suffix rule never covers the plaintext name, but the
+			// two names are the same once the sops markers are dropped.
+			name:       "renamed_into_suffix_rule",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "k8s/db.yaml", plainSecrets)
+				git("rm", "-q", "--", "k8s/db.yaml")
+				stageEncrypted(t, git, "k8s/db.enc.yaml", plainSecrets, formats.Yaml, partial)
+				return historyStep{file: "k8s/db.enc.yaml", violations: []Violation{
+					{File: "k8s/db.enc.yaml", Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit, Source: "k8s/db.yaml"},
+				}}
+			},
+		},
+		{
+			// The deleted file is binary by its name, the encrypted one is
+			// YAML: a rename is compared whatever the kinds.
+			name: "renamed_from_binary_name_to_structured",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "secrets/kubeconfig", plainSecrets)
+				git("rm", "-q", "--", "secrets/kubeconfig")
+				stageEncrypted(t, git, "secrets/kubeconfig.yaml", plainSecrets, formats.Yaml, Options{})
+				return historyStep{file: "secrets/kubeconfig.yaml", violations: []Violation{
+					{File: "secrets/kubeconfig.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
+				}}
+			},
+		},
+		{
+			// .env.prod has no rule and is binary to sops; prod.env is dotenv.
+			name:       "renamed_dotenv_variant",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.env$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, ".env.prod", "TOKEN=s3cret\n")
+				git("rm", "-q", "--", ".env.prod")
+				stageEncrypted(t, git, "prod.env", "TOKEN=s3cret\n", formats.Dotenv, Options{})
+				return historyStep{file: "prod.env", violations: []Violation{
+					{File: "prod.env", Kind: LeakedContent, Rule: 1, Commit: commit, Source: ".env.prod"},
+				}}
+			},
+		},
+		{
+			// The values of the deleted plaintext file move into an encrypted
+			// file of the same name that already existed.
+			name:       "renamed_into_existing_encrypted_file",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commit := commitPlain(t, git, "db.yaml", plainSecrets)
+				stageEncrypted(t, git, "db.enc.yaml", "token: 0ld\n", formats.Yaml, partial)
+				git("commit", "-q", "-m", "encrypted")
+				git("rm", "-q", "--", "db.yaml")
+				stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, partial)
+				return historyStep{file: "db.enc.yaml", violations: []Violation{
+					{File: "db.enc.yaml", Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit, Source: "db.yaml"},
+				}}
+			},
+		},
+		{
+			// Files deleted in the same commit under other names are no rename
+			// of the new encrypted file: their text, which holds the values as
+			// substrings, is not compared, and the file is not decrypted.
+			name:       "unrelated_deletions_not_paired",
+			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^(db_port|ssl)$'\n",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				writeFile(t, "docs/notes.md", "The database listens on 5432 by default.\n")
+				git("add", "--", "docs/notes.md")
+				commitPlain(t, git, "cmd/old.go", "package main\n\nvar ssl = true\n")
+				git("rm", "-q", "-r", "--", "docs", "cmd")
+				stageEncrypted(t, git, "app.enc.yaml", "db_port: 5432\nssl: true\n", formats.Yaml,
+					Options{EncryptedRegex: "^(db_port|ssl)$"})
+				useSopsKey(t, "")
+				return historyStep{file: "app.enc.yaml"}
+			},
+		},
+		{
+			// A binary file its rule requires encrypting is deleted under
+			// another name: it is not compared with a structured file, whose
+			// short values it may hold as substrings.
+			name: "required_binary_deletion_not_paired_with_structured",
+			setup: func(t *testing.T, git func(...string)) historyStep {
+				commitPlain(t, git, "secrets/id_rsa", "-----BEGIN KEY-----\n3\n-----END KEY-----\n")
+				stageEncrypted(t, git, file, "replicas: 2\n", formats.Yaml, Options{EncryptedRegex: "^replicas$"})
+				git("commit", "-q", "-m", "encrypted")
+				git("rm", "-q", "--", "secrets/id_rsa")
+				stageEncrypted(t, git, file, "replicas: 3\n", formats.Yaml, Options{EncryptedRegex: "^replicas$"})
+				useSopsKey(t, "")
+				return historyStep{file: file}
+			},
+		},
+		{
 			// The deleted YAML file holds the bytes of the binary one, but a
 			// structured file is not compared with a binary one.
 			name: "deleted_other_kind",
@@ -406,7 +494,88 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
 
 	require.NoError(t, err)
-	assert.Empty(t, candidates) // every HEAD version is encrypted
+	require.Len(t, candidates, 10)
+	for _, c := range candidates {
+		assert.False(t, c.required, c.Path) // every HEAD version is encrypted
+	}
 	assert.Equal(t, []string{"diff", "cat-file"}, commands)
 	assert.ElementsMatch(t, heads, strings.Fields(catFileInput))
+}
+
+// TestHistoryCheckerReadsOnlyRenames checks that a deletion that is no rename
+// of the checked file costs no git command: neither its HEAD version nor its
+// history is read.
+func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n")
+	var unrelated []string
+	for i := range 5 {
+		path := fmt.Sprintf("docs/%d.md", i)
+		writeFile(t, path, "notes\n")
+		unrelated = append(unrelated, path)
+	}
+	writeFile(t, "db.yaml", plainSecrets)
+	git("add", ".")
+	git("commit", "-q", "-m", "files")
+	unrelatedBlobs := make([]string, len(unrelated))
+	for i, path := range unrelated {
+		unrelatedBlobs[i] = gitOutput(t, "rev-parse", "HEAD:"+path)
+	}
+	git("rm", "-q", "-r", "docs", "db.yaml")
+	stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, Options{})
+
+	cfg, err := LoadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	var logged []string
+	var catFileInput strings.Builder
+	repo.trace = func(stdin []byte, args []string) {
+		switch args[0] {
+		case "log":
+			logged = append(logged, args[len(args)-1])
+		case "cat-file":
+			catFileInput.Write(stdin)
+		}
+	}
+
+	violations, _, err := newHistoryChecker(repo, cfg, false, Exceptions{}).Check("db.enc.yaml")
+
+	require.NoError(t, err)
+	require.Len(t, violations, 1)
+	assert.Equal(t, "db.yaml", violations[0].Source)
+	assert.Equal(t, []string{"db.enc.yaml", "db.yaml"}, logged)
+	for _, blob := range unrelatedBlobs {
+		assert.NotContains(t, catFileInput.String(), blob)
+	}
+}
+
+func TestRenameKey(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		same bool
+	}{
+		{name: "suffix_rule", a: "k8s/db.yaml", b: "k8s/db.enc.yaml", same: true},
+		{name: "other_directory", a: "k8s/db.yaml", b: "secrets/db.enc.yaml", same: true},
+		{name: "extension_added", a: "clusters/kubeconfig", b: "clusters/kubeconfig.yaml", same: true},
+		{name: "dotenv_variant", a: ".env.prod", b: "prod.env", same: true},
+		{name: "sops_marker", a: "secrets.yaml", b: "secrets.sops.yaml", same: true},
+		{name: "json_enc_suffix", a: "sa.json", b: "sa.json.enc", same: true},
+		{name: "case", a: "DB.yaml", b: "db.enc.yaml", same: true},
+		{name: "only_markers", a: ".env", b: ".env.enc", same: true},
+		{name: "other_extension", a: "db.md", b: "db.enc.yaml", same: false},
+		{name: "other_name", a: "docs/notes.md", b: "app.enc.yaml", same: false},
+		{name: "binary_extension_kept", a: "tls.key", b: "tls.yaml", same: false},
+		{name: "marker_against_name", a: ".env", b: "app.env", same: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			same := renameKey(tt.a) == renameKey(tt.b)
+
+			assert.Equal(t, tt.same, same, "%q -> %q, %q -> %q", tt.a, renameKey(tt.a), tt.b, renameKey(tt.b))
+		})
+	}
 }
