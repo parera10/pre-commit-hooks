@@ -452,6 +452,26 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, gitOutput(t, "rev-parse", "HEAD:a.yaml"), versions[0].Blob)
 	})
 
+	// log.follow=true makes git log follow renames when one path is given,
+	// whatever --no-renames says, and list the versions of the old name too.
+	t.Run("follow_config", func(t *testing.T) {
+		git := gitRepoIn(t)
+		git("config", "log.follow", "true")
+		commitPlain(t, git, "a.yaml", "token: old\n")
+		git("mv", "a.yaml", "b.yaml")
+		git("commit", "-q", "-m", "rename")
+		renamed := gitOutput(t, "rev-parse", "HEAD:b.yaml")
+		commitPlain(t, git, "b.yaml", "token: new\n")
+		edited := gitOutput(t, "rev-parse", "HEAD:b.yaml")
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+
+		versions, err := repo.pathVersions("b.yaml")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{edited, renamed}, blobsOf(versions))
+	})
+
 	t.Run("show_root_config", func(t *testing.T) {
 		git := gitRepoIn(t)
 		git("config", "log.showRoot", "false")
