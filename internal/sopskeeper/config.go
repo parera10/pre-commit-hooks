@@ -54,7 +54,7 @@ func loadConfig(path string) (*sopsConfig, error) {
 	if file.CreationRules == nil {
 		return nil, nil
 	}
-	dir, err := filepath.Abs(filepath.Dir(path))
+	dir, err := canonicalPath(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func findConfigPath(flagValue string, getenv func(string) string) (string, bool)
 // path is made relative to the config directory, a rule without path_regex
 // matches everything and a path_regex is compiled only when the search reaches it.
 func (c *sopsConfig) RuleFor(file string) (*creationRule, error) {
-	abs, err := filepath.Abs(file)
+	abs, err := canonicalPath(file)
 	if err != nil {
 		return nil, err
 	}
@@ -108,4 +108,27 @@ func (c *sopsConfig) RuleFor(file string) (*creationRule, error) {
 		}
 	}
 	return nil, nil
+}
+
+// canonicalPath returns the absolute path of p with its symbolic links
+// resolved, so that a path reached through a linked directory (a linked
+// ~/Workspaces) and its physical path compare equal. For a path that does not
+// exist (a deleted file), the nearest existing parent is resolved and the
+// rest is kept. sops compares the absolute paths as they come, which gives
+// the same result when no link is involved.
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	rest := ""
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		if dir == filepath.Dir(dir) {
+			return abs, nil
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }

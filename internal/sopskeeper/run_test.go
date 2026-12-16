@@ -531,6 +531,30 @@ func TestRunCheckHistory(t *testing.T) {
 		assert.Contains(t, stderr, "secrets/plain.yaml: file is not encrypted (rule 1 of .sops.yaml)\n")
 	})
 
+	// pre-commit run --files $PWD/... from a linked top passes absolute paths
+	// through the link.
+	t.Run("absolute_path_through_symlink", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/.*\\.yaml$'\n")
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		writeFile(t, "secrets/plain.yaml", "token: x\n")
+		git("add", "secrets/plain.yaml")
+		top, err := os.Getwd()
+		require.NoError(t, err)
+		link := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(top, link))
+		t.Chdir(link)
+		t.Setenv("PWD", link)
+
+		code, stderr := runHere(t, nil, "--check-history",
+			filepath.Join(link, file), filepath.Join(link, "secrets", "plain.yaml"))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, ": content is the same as a plaintext version in git history (commit "+commit+")\n")
+		assert.Contains(t, stderr, "plain.yaml: file is not encrypted (rule 1 of .sops.yaml)\n")
+	})
+
 	t.Run("from_subdirectory_relative_git_dir", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)

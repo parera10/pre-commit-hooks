@@ -37,7 +37,7 @@ var auditConfigPath = "/etc/sops/audit.yaml"
 // Run is the hook: args are the command line without the program name. It
 // writes what it finds to stderr and returns the exit code.
 // With --check-history it changes the working directory of the process to the
-// top of the work tree (see newHistory) and unsets PWD.
+// top of the work tree (see newHistory).
 func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	cli, err := parseArgs(args, fileExists)
 	if err != nil {
@@ -55,17 +55,6 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		return exitError
 	}
 
-	if cli.checkHistory {
-		// The history check moves to the top of the work tree (see newHistory).
-		// os.Getwd trusts PWD, which a shell keeps through symbolic links: the
-		// absolute paths made before the move would then disagree with those
-		// made after it. Without PWD, every one of them is the physical path.
-		if err := os.Unsetenv("PWD"); err != nil {
-			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
-			return exitError
-		}
-	}
-
 	path, found := findConfigPath(cli.config, getenv)
 	if !found {
 		return exitOK
@@ -79,6 +68,7 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		return exitOK
 	}
 	if cli.checkHistory {
+		// The history check moves to the top of the work tree (see newHistory).
 		if cfg.Path, err = filepath.Abs(cfg.Path); err != nil {
 			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 			return exitError
@@ -137,18 +127,42 @@ func newHistory(cfg *sopsConfig, cli cliArgs, getenv func(string) string) (*hist
 var gitPathEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"}
 
 // moveToTop changes the working directory to the top of the work tree and
-// returns files from there. At the top the files are returned as given.
+// returns files from there: git names files from the top. An absolute file is
+// made relative through canonical paths, as git sees them; at the top, a
+// relative file is returned as given.
 func moveToTop(repo *gitRepo, files []string) ([]string, error) {
 	prefix, toTop, err := repo.location()
 	if err != nil {
 		return nil, errHistoryGit
 	}
-	if prefix == "" {
-		return files, nil
-	}
 	wd, err := os.Getwd()
 	if err != nil {
 		return nil, err
+	}
+	canonicalWd, err := canonicalPath(wd)
+	if err != nil {
+		return nil, err
+	}
+	fromTop := make([]string, len(files))
+	for i, file := range files {
+		switch {
+		case filepath.IsAbs(file):
+			canonical, err := canonicalPath(file)
+			if err != nil {
+				return nil, err
+			}
+			if file, err = filepath.Rel(canonicalWd, canonical); err != nil {
+				return nil, err
+			}
+			fromTop[i] = filepath.Join(filepath.FromSlash(prefix), file)
+		case prefix == "":
+			fromTop[i] = file
+		default:
+			fromTop[i] = filepath.Join(filepath.FromSlash(prefix), file)
+		}
+	}
+	if prefix == "" {
+		return fromTop, nil
 	}
 	// A relative path in git's environment would point elsewhere after the
 	// move.
@@ -157,15 +171,6 @@ func moveToTop(repo *gitRepo, files []string) ([]string, error) {
 		if slices.Contains(gitPathEnv, name) && value != "" && !filepath.IsAbs(value) {
 			repo.env[i] = name + "=" + filepath.Join(wd, value)
 		}
-	}
-	fromTop := make([]string, len(files))
-	for i, file := range files {
-		if filepath.IsAbs(file) {
-			if file, err = filepath.Rel(wd, file); err != nil {
-				return nil, err
-			}
-		}
-		fromTop[i] = filepath.Join(filepath.FromSlash(prefix), file)
 	}
 	if err := os.Chdir(toTop); err != nil {
 		return nil, err
