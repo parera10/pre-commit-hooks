@@ -263,12 +263,16 @@ main() {
   # Notes:
   #   - the hook runs with 'language: unsupported', added in pre-commit 4.4.0.
   #
-  pre_commit_version="$(pre-commit --version)"
+  pre_commit_version="$(pre-commit --version)" || {
+    printf '%s\n' "'pre-commit --version' failed, exiting." >&2
+    exit 1
+  }
+  pre_commit_version="${pre_commit_version%%$'\n'*}"
   pre_commit_version="${pre_commit_version##* }"
   pre_commit_major="${pre_commit_version%%.*}"
   pre_commit_minor="${pre_commit_version#*.}"
   pre_commit_minor="${pre_commit_minor%%.*}"
-  if [[ ${pre_commit_major} =~ ^[0-9]+$ && ${pre_commit_minor} =~ ^[0-9]+$ ]]; then
+  if [[ ${pre_commit_version} == *.* && ${pre_commit_major} =~ ^[0-9]+$ && ${pre_commit_minor} =~ ^[0-9]+$ ]]; then
     :
   else
     printf '%s\n' "'${pre_commit_version}' pre-commit version could NOT be read, exiting." >&2
@@ -281,15 +285,16 @@ main() {
   fi
   #
   # Notes:
-  #   - every SOPS_ variable (config, recipients, keys) and SKIP would change what the hook or
-  #     sops does, so both parts run without them; HOME is kept for part 1, whose
-  #     pre-commit try-repo builds the hook with the developer's Go caches.
+  #   - every SOPS_ variable (config, recipients, keys), every GIT_ variable (GIT_CONFIG_COUNT,
+  #     GIT_CONFIG_PARAMETERS, GIT_DIR...) and SKIP would change what the hook, sops or git
+  #     does, so both parts run without them; HOME is kept for part 1, whose pre-commit
+  #     try-repo builds the hook with the developer's Go caches.
   #
   CLEAN_ENV_UNSET=(-u SKIP)
   env_names="$(compgen -e)"
   for env_name in ${env_names}; do
     case "${env_name}" in
-      SOPS_*) CLEAN_ENV_UNSET+=(-u "${env_name}") ;;
+      GIT_* | SOPS_*) CLEAN_ENV_UNSET+=(-u "${env_name}") ;;
       *) ;;
     esac
   done
