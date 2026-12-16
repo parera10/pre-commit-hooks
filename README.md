@@ -247,6 +247,10 @@ stashes the unstaged changes of tracked files before it runs, but an
 untracked `.sops-keeper.yaml` still counts on the machine that has it: commit
 the file so its exceptions apply to everyone.
 
+pre-commit runs the hook at the repository root. Run by hand from a
+subdirectory, `--check-history` finds `.sops.yaml` from there, as sops does,
+then works from the root: the files are named from the root in its messages.
+
 #### Accepted gaps
 
 The hook does not see:
@@ -372,8 +376,12 @@ integer of 2^63 or more), or active sops auditing. Errors name the file but
 never quote its content.
 With `--check-history`, code `2` also covers: not inside a git repository or
 git failing (`--check-history needs a git repository`, `git failed while
-reading history`), a shallow clone (`--check-history needs the full git
-history (this clone is shallow): run git fetch --unshallow, or drop the flag`),
+reading history`), a repository git refuses because another user owns it
+(`--check-history: git refuses this repository because another user owns it;
+if you trust it, add it with git config --global --add safe.directory
+<path>`), a shallow
+clone (`--check-history needs the full git history (this clone is shallow):
+run git fetch --unshallow, or drop the flag`),
 missing objects (a partial clone: `--check-history needs the full git history
 (objects are missing, a partial clone?): fetch them, or drop the flag`), an
 invalid `.sops-keeper.yaml`, a repeated key type in `SOPS_DECRYPTION_ORDER`

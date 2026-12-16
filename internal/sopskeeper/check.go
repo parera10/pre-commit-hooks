@@ -157,17 +157,18 @@ func neverChecked(cfg *sopsConfig, file string) (bool, error) {
 	return false, nil
 }
 
-// sameFile compares absolute, cleaned paths: pre-commit passes relative ones.
+// sameFile compares canonical paths: pre-commit passes relative ones, and a
+// path may come through a linked directory.
 func sameFile(a, b string) (bool, error) {
-	absA, err := filepath.Abs(a)
+	canonicalA, err := canonicalPath(a)
 	if err != nil {
 		return false, err
 	}
-	absB, err := filepath.Abs(b)
+	canonicalB, err := canonicalPath(b)
 	if err != nil {
 		return false, err
 	}
-	return filepath.Clean(absA) == filepath.Clean(absB), nil
+	return canonicalA == canonicalB, nil
 }
 
 // checkEncrypted looks for values in clear inside a sops-encrypted file:

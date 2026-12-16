@@ -18,6 +18,9 @@ import (
 var (
 	// errNotGitRepo is returned outside a git work tree.
 	errNotGitRepo = errors.New("sopskeeper: not inside a git work tree")
+	// errDubiousOwnership is returned for a work tree git refuses because
+	// another user owns it and safe.directory does not list it.
+	errDubiousOwnership = errors.New("sopskeeper: git refuses the repository because of its ownership")
 	// errShallowClone is returned if the history is truncated.
 	errShallowClone = errors.New("sopskeeper: the repository is a shallow clone")
 	// errMissingObjects is returned if git history lacks an object it lists.
@@ -71,10 +74,24 @@ type stagedDeletion struct {
 	Path, Blob string
 }
 
+// pathspecEnv are the variables that change how git reads pathspecs. Each one
+// is incompatible with the --literal-pathspecs run passes.
+var pathspecEnv = []string{"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_NOGLOB_PATHSPECS"}
+
 // openGitRepo checks the working directory is a work tree with full history.
+// A work tree git refuses for its ownership is told apart from no work tree
+// by asking again with every directory trusted, only to name the problem: the
+// hook's own commands never use it.
 func openGitRepo() (*gitRepo, error) {
-	g := &gitRepo{env: append(os.Environ(), "GIT_NO_LAZY_FETCH=1")}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(pathspecEnv, name)
+	})
+	g := &gitRepo{env: append(env, "GIT_NO_LAZY_FETCH=1")}
 	if _, err := g.run(nil, "rev-parse", "--is-inside-work-tree"); err != nil {
+		if _, trustedErr := g.run(nil, "-c", "safe.directory=*", "rev-parse", "--is-inside-work-tree"); trustedErr == nil {
+			return nil, errDubiousOwnership
+		}
 		return nil, errNotGitRepo
 	}
 	out, err := g.run(nil, "rev-parse", "--is-shallow-repository")
@@ -91,9 +108,10 @@ func openGitRepo() (*gitRepo, error) {
 // independent of the configuration of the user: log.showRoot=false hides the
 // diff of root commits, so a leak that only lives there would go unseen, and
 // log.follow=true makes git log follow renames when one path is given,
-// whatever --no-renames says, printing rename entries with two paths. The
-// environment is kept as it is: pre-commit and `git commit <paths>` select the
-// index with GIT_INDEX_FILE.
+// whatever --no-renames says, printing rename entries with two paths, and
+// i18n.logOutputEncoding could re-encode the commit lines. The environment is
+// kept as it is, except for pathspecEnv (see openGitRepo): pre-commit and
+// `git commit <paths>` select the index with GIT_INDEX_FILE.
 func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{
 		"--no-pager",
@@ -103,6 +121,7 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 		"-c", "core.quotePath=false",
 		"-c", "log.showRoot=true",
 		"-c", "log.follow=false",
+		"-c", "i18n.logOutputEncoding=UTF-8",
 	}, args...)
 	if g.trace != nil {
 		g.trace(stdin, args)
@@ -145,8 +164,10 @@ func (g *gitRepo) pathsVersions(paths []string) (map[string][]blobVersion, error
 			asGiven[clean] = append(asGiven[clean], p)
 		}
 	}
+	// -O with an empty order file overrides diff.orderFile, which makes git
+	// fail when it names a missing file (stagedDeletions does the same).
 	args := []string{"log", "--all", "--full-history", "--diff-merges=separate",
-		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "-z", "--"}
+		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "-z", "-O" + os.DevNull, "--"}
 	out, err := g.run(nil, append(args, slices.Sorted(maps.Keys(asGiven))...)...)
 	if err != nil {
 		return nil, err
@@ -228,6 +249,21 @@ func (g *gitRepo) readBlobs(blobs []string) (map[string][]byte, error) {
 	return contents, nil
 }
 
+// location returns where the working directory is in the work tree: its path
+// from the top (empty at the top, ending in a slash otherwise) and the
+// relative path back to the top.
+func (g *gitRepo) location() (prefix, toTop string, err error) {
+	out, err := g.run(nil, "rev-parse", "--show-prefix", "--show-cdup")
+	if err != nil {
+		return "", "", err
+	}
+	lines := strings.Split(string(out), "\n")
+	if len(lines) < 2 {
+		return "", "", errGit
+	}
+	return lines[0], lines[1], nil
+}
+
 // headBlob returns the blob of path at HEAD. Without HEAD or without the path
 // it is not ok, and not an error: rev-parse --verify --quiet exits with 1 only
 // for those. Any other failure is an error.
@@ -254,7 +290,7 @@ func (g *gitRepo) headBlob(path string) (string, bool, error) {
 // another path is skipped too: it was moved unchanged (git mv), so its
 // content has not left the tree.
 func (g *gitRepo) stagedDeletions() ([]stagedDeletion, error) {
-	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AD")
+	out, err := g.run(nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--diff-filter=AD", "-O"+os.DevNull)
 	if err != nil {
 		return nil, err
 	}

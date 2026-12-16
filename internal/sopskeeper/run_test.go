@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
@@ -53,6 +54,21 @@ func TestRun(t *testing.T) {
 		code, stderr := runIn(t, "stores: {}\n", map[string][]byte{"a.yaml": []byte("token: x\n")}, nil, "a.yaml")
 		assert.Equal(t, 0, code)
 		assert.Empty(t, stderr)
+	})
+
+	// A staged symbolic link is checked under its own name, as sops matches
+	// it, not under the name of its target.
+	t.Run("symlinked_file_matched_by_its_own_name", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeFile(t, ".sops.yaml", runSecretsRule)
+		writeFile(t, "config/db.yaml", "user: x\n")
+		require.NoError(t, os.MkdirAll("secrets", 0o750))
+		require.NoError(t, os.Symlink("../config/db.yaml", "secrets/db.yaml"))
+
+		code, stderr := runHere(t, nil, "secrets/db.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "secrets/db.yaml: file is not encrypted (rule 1 of .sops.yaml)\n", stderr)
 	})
 
 	t.Run("required_plaintext", func(t *testing.T) {
@@ -475,6 +491,136 @@ func TestRunCheckHistory(t *testing.T) {
 		assert.Equal(t, file+": value at token is the same as in a plaintext version in git history (commit "+commit+")\n"+
 			"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)\n", stderr)
 		assert.NotContains(t, stderr, "s3cret")
+	})
+
+	t.Run("from_subdirectory", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, file+": content is the same as a plaintext version in git history (commit "+commit+")\n"+
+			"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)\n", stderr)
+	})
+
+	t.Run("from_subdirectory_absolute_path", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+		wd, err := os.Getwd()
+		require.NoError(t, err)
+
+		code, stderr := runHere(t, nil, "--check-history", filepath.Join(wd, "app.yaml"))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, file+": content is the same as a plaintext version in git history (commit "+commit+")\n")
+	})
+
+	// A shell keeps the path it was given in PWD, through symbolic links (a
+	// repository under a linked ~/Workspaces), and Go's os.Getwd trusts it.
+	t.Run("from_subdirectory_through_symlink", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/.*\\.yaml$'\n")
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		writeFile(t, "secrets/plain.yaml", "token: x\n")
+		git("add", "secrets/plain.yaml")
+		top, err := os.Getwd()
+		require.NoError(t, err)
+		link := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(top, link))
+		logical := filepath.Join(link, "secrets")
+		t.Chdir(logical)
+		t.Setenv("PWD", logical)
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml", "plain.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, file+": content is the same as a plaintext version in git history (commit "+commit+")\n")
+		assert.Contains(t, stderr, "secrets/plain.yaml: file is not encrypted (rule 1 of .sops.yaml)\n")
+	})
+
+	// pre-commit run --files $PWD/... from a linked top passes absolute paths
+	// through the link.
+	t.Run("absolute_path_through_symlink", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/.*\\.yaml$'\n")
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		writeFile(t, "secrets/plain.yaml", "token: x\n")
+		git("add", "secrets/plain.yaml")
+		top, err := os.Getwd()
+		require.NoError(t, err)
+		link := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(top, link))
+		t.Chdir(link)
+		t.Setenv("PWD", link)
+
+		code, stderr := runHere(t, nil, "--check-history",
+			filepath.Join(link, file), filepath.Join(link, "secrets", "plain.yaml"))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, ": content is the same as a plaintext version in git history (commit "+commit+")\n")
+		assert.Contains(t, stderr, "plain.yaml: file is not encrypted (rule 1 of .sops.yaml)\n")
+	})
+
+	t.Run("from_subdirectory_relative_git_dir", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+		t.Setenv("GIT_DIR", "../.git")
+		t.Setenv("GIT_WORK_TREE", "..")
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, file+": content is the same as a plaintext version in git history (commit "+commit+")\n")
+	})
+
+	t.Run("config_error_names_the_config_as_found", func(t *testing.T) {
+		gitRepoIn(t)
+		writeFile(t, ".sops.yaml", "creation_rules: [\n")
+
+		code, stderr := runHere(t, nil, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.True(t, strings.HasPrefix(stderr, header+`parsing ".sops.yaml": `), stderr)
+	})
+
+	t.Run("from_subdirectory_reads_root_exceptions", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		writeFile(t, exceptionsFile, "history:\n  allow:\n    - file: "+file+"\n      reason: rotated\n")
+		commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml")
+
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("dubious_ownership", func(t *testing.T) {
+		gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		// An internal switch of git's own tests (git 2.35.2 and later) that
+		// makes it treat the repository as owned by another user.
+		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+		code, stderr := runHere(t, nil, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history: git refuses this repository because another user owns it; "+
+			"if you trust it, add it with git config --global --add safe.directory <path>\n", stderr)
 	})
 
 	t.Run("warning_exits_zero", func(t *testing.T) {
