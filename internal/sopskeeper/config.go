@@ -54,7 +54,7 @@ func loadConfig(path string) (*sopsConfig, error) {
 	if file.CreationRules == nil {
 		return nil, nil
 	}
-	dir, err := canonicalPath(filepath.Dir(path))
+	dir, err := canonicalDir(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
@@ -110,25 +110,40 @@ func (c *sopsConfig) RuleFor(file string) (*creationRule, error) {
 	return nil, nil
 }
 
-// canonicalPath returns the absolute path of p with its symbolic links
-// resolved, so that a path reached through a linked directory (a linked
-// ~/Workspaces) and its physical path compare equal. For a path that does not
-// exist (a deleted file), the nearest existing parent is resolved and the
-// rest is kept. sops compares the absolute paths as they come, which gives
-// the same result when no link is involved.
-func canonicalPath(p string) (string, error) {
-	abs, err := filepath.Abs(p)
+// canonicalDir returns the absolute path of dir with its symbolic links
+// resolved, so that a directory reached through a link (a linked ~/Workspaces)
+// and its physical path compare equal. For a directory that does not exist,
+// the nearest existing parent is resolved and the rest is kept. sops compares
+// the absolute paths as they come, which gives the same result when no link
+// is involved.
+func canonicalDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
 	rest := ""
-	for dir := abs; ; dir = filepath.Dir(dir) {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+	for d := abs; ; d = filepath.Dir(d) {
+		if resolved, err := filepath.EvalSymlinks(d); err == nil {
 			return filepath.Join(resolved, rest), nil
 		}
-		if dir == filepath.Dir(dir) {
+		if d == filepath.Dir(d) {
 			return abs, nil
 		}
-		rest = filepath.Join(filepath.Base(dir), rest)
+		rest = filepath.Join(filepath.Base(d), rest)
 	}
+}
+
+// canonicalPath returns file in the canonical directory that holds it (see
+// canonicalDir). The file itself keeps its name: a symbolic link is matched by
+// its own path, as sops matches it, not by its target's.
+func canonicalPath(file string) (string, error) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	dir, err := canonicalDir(filepath.Dir(abs))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, filepath.Base(abs)), nil
 }

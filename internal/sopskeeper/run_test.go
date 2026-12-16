@@ -56,6 +56,21 @@ func TestRun(t *testing.T) {
 		assert.Empty(t, stderr)
 	})
 
+	// A staged symbolic link is checked under its own name, as sops matches
+	// it, not under the name of its target.
+	t.Run("symlinked_file_matched_by_its_own_name", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeFile(t, ".sops.yaml", runSecretsRule)
+		writeFile(t, "config/db.yaml", "user: x\n")
+		require.NoError(t, os.MkdirAll("secrets", 0o750))
+		require.NoError(t, os.Symlink("../config/db.yaml", "secrets/db.yaml"))
+
+		code, stderr := runHere(t, nil, "secrets/db.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "secrets/db.yaml: file is not encrypted (rule 1 of .sops.yaml)\n", stderr)
+	})
+
 	t.Run("required_plaintext", func(t *testing.T) {
 		files := map[string][]byte{"secrets/db.yaml": []byte("user: x\n")}
 		code, stderr := runIn(t, runSecretsRule, files, nil, "secrets/db.yaml")

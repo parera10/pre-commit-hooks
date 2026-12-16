@@ -139,7 +139,7 @@ func moveToTop(repo *gitRepo, files []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	canonicalWd, err := canonicalPath(wd)
+	canonicalWd, err := canonicalDir(wd)
 	if err != nil {
 		return nil, err
 	}
