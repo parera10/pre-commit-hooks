@@ -121,20 +121,13 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// pathVersions lists the versions of path in every ref (see pathsVersions).
-func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
-	versions, err := g.pathsVersions([]string{path})
-	if err != nil {
-		return nil, err
-	}
-	return versions[path], nil
-}
-
 // pathsVersions lists, with one git log, the versions of each path in every
 // ref, newest first, one per blob (with its newest commit), keyed by the path
 // as given. A commit shows a path only when the path differs from one of its
 // parents, which is when a walk of that path alone would show it too, so each
-// list is the one a walk per path would give. Merge commits count, diffed
+// list is the one a walk per path would give. Only the file at the path
+// counts: when the path was a directory in some commit, the files under it are
+// not versions of it. Merge commits count, diffed
 // against each parent: a conflict resolved by hand yields a blob no other
 // commit holds. --full-history keeps the commits of a merged branch that a
 // merge TREESAME to one parent would hide, and --diff-merges=separate
@@ -144,7 +137,9 @@ func (g *gitRepo) pathsVersions(paths []string) (map[string][]blobVersion, error
 	asGiven := make(map[string][]string, len(paths))
 	for _, p := range paths {
 		clean := path.Clean(filepath.ToSlash(p))
-		asGiven[clean] = append(asGiven[clean], p)
+		if !slices.Contains(asGiven[clean], p) {
+			asGiven[clean] = append(asGiven[clean], p)
+		}
 	}
 	args := []string{"log", "--all", "--full-history", "--diff-merges=separate",
 		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "-z", "--"}
@@ -156,7 +151,8 @@ func (g *gitRepo) pathsVersions(paths []string) (map[string][]blobVersion, error
 	// <status>" are followed by a NUL, the latter then by its path and a NUL;
 	// the first raw entry of a commit starts with a newline.
 	versions := make(map[string][]blobVersion, len(paths))
-	seen := map[string]map[string]bool{}
+	type fileBlob struct{ file, blob string }
+	seen := map[fileBlob]bool{}
 	commit := ""
 	tokens := strings.Split(string(out), "\x00")
 	for i := 0; i < len(tokens); i++ {
@@ -168,20 +164,20 @@ func (g *gitRepo) pathsVersions(paths []string) (map[string][]blobVersion, error
 		if token == "" {
 			continue
 		}
-		fields := strings.Fields(strings.TrimPrefix(token, ":"))
-		if !strings.HasPrefix(token, ":") || len(fields) != 5 || commit == "" || i+1 >= len(tokens) {
+		meta, isRaw := strings.CutPrefix(token, ":")
+		fields := strings.Fields(meta)
+		hasPath := i+1 < len(tokens)
+		if !isRaw || len(fields) != 5 || commit == "" || !hasPath {
 			return nil, errGit
 		}
-		i++
+		i++ // the path is the next token
 		file := tokens[i]
 		mode, blob := fields[1], fields[3]
-		if mode == gitlinkMode || isNullID(blob) || seen[file][blob] {
+		key := fileBlob{file: file, blob: blob}
+		if mode == gitlinkMode || isNullID(blob) || seen[key] {
 			continue
 		}
-		if seen[file] == nil {
-			seen[file] = map[string]bool{}
-		}
-		seen[file][blob] = true
+		seen[key] = true
 		for _, given := range asGiven[file] {
 			versions[given] = append(versions[given], blobVersion{Blob: blob, Commit: commit})
 		}

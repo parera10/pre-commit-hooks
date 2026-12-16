@@ -197,22 +197,23 @@ func checkFiles(cfg *sopsConfig, cli cliArgs, history *historyChecker, stderr io
 	return code
 }
 
-// printError prints the error that stops the run while checking file.
-func printError(stderr io.Writer, configName, file string, err error) {
+// printError prints the error that stops the run. subject is the file being
+// checked, or what was being done when no file was.
+func printError(stderr io.Writer, configName, subject string, err error) {
 	var configErr *configError
 	switch {
 	case errors.As(err, &configErr):
 		fmt.Fprintf(stderr, "sops-keeper: %s: %v\n", configName, err)
 	case errors.Is(err, errCannotDecrypt):
 		fmt.Fprintf(stderr, "sops-keeper: %s: cannot decrypt it to compare with its plaintext history "+
-			"(are its sops keys available?)\n", file)
+			"(are its sops keys available?)\n", subject)
 	case errors.Is(err, errMissingObjects):
 		fmt.Fprintln(stderr, "sops-keeper: --check-history needs the full git history "+
 			"(objects are missing, a partial clone?): fetch them, or drop the flag")
 	case errors.Is(err, errGit):
 		fmt.Fprintf(stderr, "sops-keeper: %v\n", errHistoryGit)
 	default:
-		fmt.Fprintf(stderr, "sops-keeper: %s\n", describeError(file, err))
+		fmt.Fprintf(stderr, "sops-keeper: %s\n", describeError(subject, err))
 	}
 }
 

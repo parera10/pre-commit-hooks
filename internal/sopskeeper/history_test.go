@@ -704,8 +704,39 @@ func TestCheckFilesWalksHistoryOnce(t *testing.T) {
 	checkFiles(cfg, cliArgs{checkHistory: true, files: files}, history, &stderr)
 
 	assert.Equal(t, 1, commands["log"])
+	// One cat-file reads the history of every path; the others read the HEAD
+	// versions of the staged deletions and, for the warning, of each file
+	// encrypted whole whose content changed.
 	assert.LessOrEqual(t, commands["cat-file"], 1+len(files))
 	for _, file := range files {
 		assert.Contains(t, stderr.String(), "warning: "+file+" was in plaintext")
 	}
+}
+
+// TestCheckFilesReadsNoHistoryForPlaintext checks that a staged file in
+// plaintext, which Check never compares, costs no history read: in a partial
+// clone a missing old blob of it must not stop the run.
+func TestCheckFilesReadsNoHistoryForPlaintext(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", secretsThenAll)
+	commitPlain(t, git, "README.md", "old\n")
+	commitPlain(t, git, "secrets/x.yaml", "token: old\n")
+	writeFile(t, "README.md", "new\n")
+	writeFile(t, "secrets/x.yaml", "token: new\n")
+	git("add", "README.md", "secrets/x.yaml")
+	cfg, err := loadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	commands := map[string]int{}
+	repo.trace = func(_ []byte, args []string) { commands[args[0]]++ }
+	history := newHistoryChecker(repo, cfg, historyOptions{decryptionOrder: sopsDecryptionOrder})
+	var stderr strings.Builder
+
+	code := checkFiles(cfg, cliArgs{checkHistory: true, files: []string{"README.md", "secrets/x.yaml"}}, history, &stderr)
+
+	assert.Equal(t, exitViolations, code)
+	assert.Equal(t, "secrets/x.yaml: file is not encrypted (rule 1 of .sops.yaml)\n", stderr.String())
+	assert.Zero(t, commands["log"])
+	assert.Zero(t, commands["cat-file"])
 }

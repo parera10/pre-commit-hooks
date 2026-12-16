@@ -60,7 +60,7 @@ type violation struct {
 	Kind    violationKind
 	Rule    int     // 1-based index of the creation rule
 	Finding finding // zero for kindNotEncrypted and kindLeakedContent
-	// Commit is the short commit of the plaintext version, for the Leaked kinds.
+	// Commit is the short commit of the plaintext version, for kindLeakedValue and kindLeakedContent.
 	Commit string
 	// Source is the path of the plaintext version, empty when it is File.
 	Source string

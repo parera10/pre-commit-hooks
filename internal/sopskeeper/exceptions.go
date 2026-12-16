@@ -17,9 +17,13 @@ import (
 // a history match.
 const exceptionsFile = ".sops-keeper.yaml"
 
-// allowance accepts the history matches of File. With a Key it only accepts
+// Allowance accepts the history matches of File. With a Key it only accepts
 // the match of that key path, as the hook prints it.
-type allowance struct {
+//
+// It is the only exported name of the package besides Run: the YAML decoder
+// names it in the errors printed for .sops-keeper.yaml ("cannot unmarshal
+// !!int into sopskeeper.Allowance"), which must not change with refactors.
+type Allowance struct {
 	File   string `yaml:"file"`
 	Key    string `yaml:"key"`
 	Reason string `yaml:"reason"`
@@ -27,12 +31,12 @@ type allowance struct {
 
 // historyExceptions is a parsed .sops-keeper.yaml.
 type historyExceptions struct {
-	allow []allowance
+	allow []Allowance
 }
 
 type exceptionsDoc struct {
 	History struct {
-		Allow []allowance `yaml:"allow"`
+		Allow []Allowance `yaml:"allow"`
 	} `yaml:"history"`
 }
 
@@ -75,15 +79,15 @@ func (e historyExceptions) Allows(file, keyPath string) bool {
 	if keyPath == "" {
 		keyPath = rootPath
 	}
-	return e.matches(file, func(a allowance) bool { return a.Key == "" || a.Key == keyPath })
+	return e.matches(file, func(a Allowance) bool { return a.Key == "" || a.Key == keyPath })
 }
 
 // AllowsFile reports whether every match of file is accepted.
 func (e historyExceptions) AllowsFile(file string) bool {
-	return e.matches(file, func(a allowance) bool { return a.Key == "" })
+	return e.matches(file, func(a Allowance) bool { return a.Key == "" })
 }
 
-func (e historyExceptions) matches(file string, keyOK func(allowance) bool) bool {
+func (e historyExceptions) matches(file string, keyOK func(Allowance) bool) bool {
 	want := cleanSlash(file)
 	for _, a := range e.allow {
 		if cleanSlash(a.File) == want && keyOK(a) {

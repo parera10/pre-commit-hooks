@@ -115,7 +115,7 @@ func TestSopsConfig_RuleFor(t *testing.T) {
 	})
 }
 
-// TestRuleFor_matchesSops compares RuleFor with sops' own
+// TestSopsConfig_RuleFor_matchesSops compares RuleFor with sops' own
 // config.LoadCreationRuleForFile on the same .sops.yaml and paths. Each rule
 // has its own encrypted_regex (^rule<N>$), so the rule sops picks is known.
 func TestSopsConfig_RuleFor_matchesSops(t *testing.T) {

@@ -12,20 +12,23 @@ func TestEncryptionOptions_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
 		opts    encryptionOptions
-		wantErr string // empty for none; "any" for an error of the regex package
+		wantErr bool
+		// wantMsg is the whole message, when it is the hook's own.
+		wantMsg string
 	}{
 		{
-			name: "two_options",
-			opts: encryptionOptions{EncryptedSuffix: "_e", UnencryptedSuffix: "_u"},
-			wantErr: "cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, " +
+			name:    "two_options",
+			opts:    encryptionOptions{EncryptedSuffix: "_e", UnencryptedSuffix: "_u"},
+			wantErr: true,
+			wantMsg: "cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, " +
 				"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
 		},
 		{name: "single_option", opts: encryptionOptions{EncryptedRegex: "^p$"}},
 		{name: "no_option", opts: encryptionOptions{}},
-		{name: "invalid_encrypted_regex", opts: encryptionOptions{EncryptedRegex: "("}, wantErr: "any"},
-		{name: "invalid_unencrypted_regex", opts: encryptionOptions{UnencryptedRegex: "("}, wantErr: "any"},
-		{name: "invalid_encrypted_comment_regex", opts: encryptionOptions{EncryptedCommentRegex: "("}, wantErr: "any"},
-		{name: "invalid_unencrypted_comment_regex", opts: encryptionOptions{UnencryptedCommentRegex: "("}, wantErr: "any"},
+		{name: "invalid_encrypted_regex", opts: encryptionOptions{EncryptedRegex: "("}, wantErr: true},
+		{name: "invalid_unencrypted_regex", opts: encryptionOptions{UnencryptedRegex: "("}, wantErr: true},
+		{name: "invalid_encrypted_comment_regex", opts: encryptionOptions{EncryptedCommentRegex: "("}, wantErr: true},
+		{name: "invalid_unencrypted_comment_regex", opts: encryptionOptions{UnencryptedCommentRegex: "("}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -33,13 +36,13 @@ func TestEncryptionOptions_Validate(t *testing.T) {
 
 			err := tt.opts.Validate()
 
-			switch tt.wantErr {
-			case "":
+			if !tt.wantErr {
 				require.NoError(t, err)
-			case "any":
-				require.Error(t, err)
-			default:
-				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.Error(t, err)
+			if tt.wantMsg != "" {
+				assert.EqualError(t, err, tt.wantMsg)
 			}
 		})
 	}

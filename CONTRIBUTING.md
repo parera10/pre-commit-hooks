@@ -92,7 +92,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org):
 fix(sops-keeper): never print a key that may hold a secret
 ```
 
-- Types: `feat`, `fix`, `test`, `docs`, `ci`, `build`, `refactor`.
+- Types: `feat`, `fix`, `perf`, `test`, `docs`, `ci`, `build`, `refactor`.
 - The scope is the hook name; leave it out for changes that are not about
   one hook (`ci: bump actions to their current majors`).
 - The first line is imperative, lower case, without a final period, and at

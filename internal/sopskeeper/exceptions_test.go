@@ -27,7 +27,7 @@ func TestLoadExceptions(t *testing.T) {
 `)
 		exc, err := loadExceptions(path)
 		require.NoError(t, err)
-		assert.Equal(t, []allowance{
+		assert.Equal(t, []Allowance{
 			{File: "k8s/app-secret.yaml", Key: "data:username", Reason: "not a credential"},
 			{File: "certs/legacy.bin", Reason: "rotated at the source on 2026-12-13, old value revoked"},
 		}, exc.allow)
@@ -66,6 +66,13 @@ func TestLoadExceptions(t *testing.T) {
 				"leave key out to cover the whole file",
 		},
 		{
+			// The YAML decoder names the Go types: the entry type keeps the
+			// name the message has always printed.
+			name:    "wrong type of entry",
+			content: "history:\n  allow: [5]\n",
+			want:    "cannot unmarshal !!int `5` into sopskeeper.Allowance",
+		},
+		{
 			name:    "invalid yaml",
 			content: "history: [unclosed\n",
 			want:    ".sops-keeper.yaml: ",
@@ -81,7 +88,7 @@ func TestLoadExceptions(t *testing.T) {
 }
 
 func TestHistoryExceptions_Allows(t *testing.T) {
-	exc := historyExceptions{allow: []allowance{
+	exc := historyExceptions{allow: []Allowance{
 		{File: "k8s/a.yaml", Key: "data:username", Reason: "r"},
 		{File: "certs/legacy.bin", Reason: "r"},
 		{File: "config/app.yaml", Key: rootPath, Reason: "r"},

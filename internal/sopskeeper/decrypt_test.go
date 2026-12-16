@@ -144,12 +144,13 @@ func TestParseDecryptionOrder(t *testing.T) {
 		name    string
 		value   string
 		want    []string
-		wantErr bool
+		wantErr string
 	}{
 		{name: "unset_is_sops_default", value: "", want: []string{"age", "pgp"}},
 		{name: "one_type", value: "age", want: []string{"age"}},
 		{name: "kept_in_order", value: "pgp,age,azure_kv", want: []string{"pgp", "age", "azure_kv"}},
-		{name: "duplicate", value: "age,pgp,age", wantErr: true},
+		{name: "duplicate", value: "age,pgp,age", wantErr: `SOPS_DECRYPTION_ORDER: duplicate decryption key type "age"`},
+		{name: "duplicate_later", value: "pgp,age,pgp", wantErr: `SOPS_DECRYPTION_ORDER: duplicate decryption key type "pgp"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -157,9 +158,8 @@ func TestParseDecryptionOrder(t *testing.T) {
 
 			got, err := parseDecryptionOrder(tt.value)
 
-			if tt.wantErr {
-				require.Error(t, err)
-				assert.Equal(t, `SOPS_DECRYPTION_ORDER: duplicate decryption key type "age"`, err.Error())
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)

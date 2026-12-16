@@ -49,6 +49,48 @@ func gitOutput(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// pathVersions lists the versions of one path, as pathsVersions does.
+func (g *gitRepo) pathVersions(file string) ([]blobVersion, error) {
+	versions, err := g.pathsVersions([]string{file})
+	if err != nil {
+		return nil, err
+	}
+	return versions[file], nil
+}
+
+// walkOnePath is the walk the hook made before pathsVersions, one git log per
+// path and without -z, kept as the oracle pathsVersions is compared with. The
+// paths of the tests hold no tab or newline, so the raw lines can be cut at
+// the tab.
+func walkOnePath(t *testing.T, repo *gitRepo, file string) []blobVersion {
+	t.Helper()
+	out, err := repo.run(nil, "log", "--all", "--full-history", "--diff-merges=separate", "--no-renames",
+		"--no-abbrev", "--format=commit %H", "--raw", "--", file)
+	require.NoError(t, err)
+	var versions []blobVersion
+	seen := map[string]bool{}
+	commit := ""
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(line, "commit "); ok {
+			commit = rest
+			continue
+		}
+		meta, _, isRaw := strings.Cut(strings.TrimPrefix(line, ":"), "\t")
+		if !strings.HasPrefix(line, ":") || !isRaw {
+			continue
+		}
+		fields := strings.Fields(meta)
+		require.Len(t, fields, 5, line)
+		mode, blob := fields[1], fields[3]
+		if mode == gitlinkMode || isNullID(blob) || seen[blob] {
+			continue
+		}
+		seen[blob] = true
+		versions = append(versions, blobVersion{Blob: blob, Commit: commit})
+	}
+	return versions
+}
+
 // blobsOf returns the blob of every version, in order.
 func blobsOf(versions []blobVersion) []string {
 	blobs := make([]string, len(versions))
@@ -327,7 +369,7 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, []stagedDeletion{{Path: "a.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:a.yaml")}}, deletions)
 	})
 
-	t.Run("paths_versions_match_one_walk_per_path", func(t *testing.T) {
+	t.Run("paths_versions_match_the_walk_per_path", func(t *testing.T) {
 		git := gitRepoIn(t)
 		commitPlain(t, git, "a.yaml", "a: 1\n")
 		commitPlain(t, git, "b c.yaml", "b: 1\n")
@@ -342,7 +384,7 @@ func TestGitRepo(t *testing.T) {
 		git("add", "a.yaml", "b c.yaml")
 		git("commit", "-q", "--no-edit")
 		commitPlain(t, git, "other.yaml", "o: 1\n")
-		paths := []string{"a.yaml", "./b c.yaml", "other.yaml", "missing.yaml"}
+		paths := []string{"a.yaml", "./b c.yaml", "other.yaml", "missing.yaml", "a.yaml"}
 		repo, err := openGitRepo()
 		require.NoError(t, err)
 		var logs int
@@ -357,9 +399,7 @@ func TestGitRepo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, logs)
 		for _, path := range paths {
-			single, err := repo.pathVersions(path)
-			require.NoError(t, err)
-			assert.Equal(t, single, batched[path], path)
+			assert.Equal(t, walkOnePath(t, repo, path), batched[path], path)
 		}
 		assert.Len(t, batched["a.yaml"], 4)
 	})

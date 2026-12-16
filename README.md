@@ -288,15 +288,18 @@ The data key is obtained at most once per file, and only for a file with
 plaintext versions. It uses sops' local key service (age, PGP, cloud KMS and
 Vault keys, with your credentials), so a GPG pinentry or an age plugin may
 prompt you, as it would for `sops decrypt`. The key types of a key group are
-tried in the order `SOPS_DECRYPTION_ORDER` gives, as in `sops decrypt`, and by
-default age before PGP: in a file with both an age and a PGP key, set
-`SOPS_DECRYPTION_ORDER=age` to keep `gpg` out of the commit when your age key
-is available. A repeated key type in it makes the hook exit with code 2.
+tried in the order `SOPS_DECRYPTION_ORDER` gives (a comma-separated list such
+as `pgp,age`), as in `sops decrypt`; by default age first, then PGP, then the
+rest. Every key is still tried if those fail. A repeated key type in it makes
+the hook exit with code 2.
 Remote key services (`sops decrypt --keyservice`) are not supported.
 
 The hook runs as a single process (`require_serial`), so two runs never ask
-for a PIN or a touch at the same time, and the history of every staged file
-is read with one `git log`.
+for a PIN or a touch at the same time, and the history of the staged
+encrypted files is read with one `git log` (pre-commit still splits a very
+long list of files into a few runs, one after another). It runs serially
+without `--check-history` too; set `require_serial: false` in your hook entry
+to run it in parallel when you do not use the flag.
 
 ### Output
 

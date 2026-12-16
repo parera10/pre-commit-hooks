@@ -28,12 +28,9 @@ type warning struct{ File, Commit, Source string }
 // historyChecker compares staged encrypted files with their plaintext
 // versions in git history.
 type historyChecker struct {
-	repo       *gitRepo
-	cfg        *sopsConfig
-	requireAll bool
-	ex         historyExceptions
-	// decryptionOrder is the order of key types to decrypt with.
-	decryptionOrder []string
+	repo *gitRepo
+	cfg  *sopsConfig
+	historyOptions
 	// versions holds the plaintext versions of each path read so far.
 	versions map[string][]plainVersion
 
@@ -54,13 +51,7 @@ type historyOptions struct {
 }
 
 func newHistoryChecker(repo *gitRepo, cfg *sopsConfig, opts historyOptions) *historyChecker {
-	return &historyChecker{
-		repo:            repo,
-		cfg:             cfg,
-		requireAll:      opts.requireAll,
-		ex:              opts.exceptions,
-		decryptionOrder: opts.decryptionOrder,
-	}
+	return &historyChecker{repo: repo, cfg: cfg, historyOptions: opts}
 }
 
 // Check compares file with its plaintext versions: those of its own path in
@@ -74,7 +65,7 @@ func (h *historyChecker) Check(file string) ([]violation, []warning, error) {
 	}
 	// An entry without key covers every match and the warning: nothing could
 	// be reported, so the file is not decrypted.
-	if rule == nil || h.ex.AllowsFile(file) {
+	if rule == nil || h.exceptions.AllowsFile(file) {
 		return nil, nil, nil
 	}
 	data, err := os.ReadFile(file)
@@ -115,7 +106,7 @@ func (h *historyChecker) Check(file string) ([]violation, []warning, error) {
 	}
 	var violations []violation
 	for _, l := range partialLeaks(decrypted, versions) {
-		if h.ex.Allows(file, l.Secret.Path) {
+		if h.exceptions.Allows(file, l.Secret.Path) {
 			continue
 		}
 		violations = append(violations, violation{
@@ -133,7 +124,13 @@ func (h *historyChecker) Check(file string) ([]violation, []warning, error) {
 // checkWhole compares a file encrypted as a whole. A difference warns only in
 // the commit where the file stops being plaintext, or else every later edit
 // would warn forever.
-func (h *historyChecker) checkWhole(file string, rule *creationRule, d decryptedFile, versions []plainVersion, usesDeleted bool) ([]violation, []warning, error) {
+func (h *historyChecker) checkWhole(
+	file string,
+	rule *creationRule,
+	d decryptedFile,
+	versions []plainVersion,
+	usesDeleted bool,
+) ([]violation, []warning, error) {
 	if v, ok := wholeMatch(d, versions); ok {
 		return []violation{{
 			File: file, Kind: kindLeakedContent, Rule: rule.Index,
@@ -183,11 +180,12 @@ func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
 }
 
 // prefetch reads, with one git log and one cat-file, the plaintext versions of
-// the files Check will compare (those with a rule that the exceptions do not
-// cover whole) and of the staged deletions that may count for them (see
-// deletedVersions). pre-commit passes every staged file to one process
-// (require_serial), so the history is walked once per commit, not once per
-// file.
+// the files Check will compare (sops-encrypted files with a rule that the
+// exceptions do not cover whole) and of the staged deletions that may count
+// for them (see deletedVersions). pre-commit runs the hook in one process
+// (require_serial), so the history is walked once per run, not once per file.
+// A file in plaintext or that cannot be read is left to Check, which reads no
+// history for it.
 func (h *historyChecker) prefetch(files []string) error {
 	var checked []string
 	for _, file := range files {
@@ -195,7 +193,14 @@ func (h *historyChecker) prefetch(files []string) error {
 		if err != nil {
 			return err
 		}
-		if rule != nil && !h.ex.AllowsFile(file) {
+		if rule == nil || h.exceptions.AllowsFile(file) {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		if _, encrypted := loadEncrypted(file, data); encrypted {
 			checked = append(checked, file)
 		}
 	}
@@ -206,7 +211,7 @@ func (h *historyChecker) prefetch(files []string) error {
 	if err != nil {
 		return err
 	}
-	paths := checked
+	paths := slices.Clone(checked)
 	for _, c := range deleted {
 		renamed := slices.ContainsFunc(checked, func(file string) bool { return isRename(c.Path, file) })
 		if c.required || renamed {
@@ -444,7 +449,7 @@ func ruleOf(cfg *sopsConfig, path string) (*creationRule, error) {
 }
 
 // requiresEncryption reports whether the existing checks would report data,
-// as the content of path under rule, as kindNotEncrypted or ContainsSecret: data
+// as the content of path under rule, as kindNotEncrypted or kindContainsSecret: data
 // is plaintext and rule requires encrypting it.
 func requiresEncryption(path string, data []byte, rule *creationRule, requireAll bool) (bool, error) {
 	if !isPlaintext(path, data) {

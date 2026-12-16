@@ -2,6 +2,7 @@ package sopskeeper
 
 import (
 	"os"
+	"slices"
 	"testing"
 
 	"filippo.io/age"
@@ -17,7 +18,7 @@ import (
 
 // sopsDecryptionOrder is the order sops decrypt uses when
 // SOPS_DECRYPTION_ORDER is not set.
-var sopsDecryptionOrder = sops.DefaultDecryptionOrder
+var sopsDecryptionOrder = slices.Clone(sops.DefaultDecryptionOrder)
 
 // encryptFixture encrypts plain with sops and a throwaway age key generated
 // for the call, so no key material lives in the repository.
