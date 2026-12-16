@@ -477,6 +477,46 @@ func TestRunCheckHistory(t *testing.T) {
 		assert.NotContains(t, stderr, "s3cret")
 	})
 
+	t.Run("from_subdirectory", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		commit := commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml")
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, file+": content is the same as a plaintext version in git history (commit "+commit+")\n"+
+			"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)\n", stderr)
+	})
+
+	t.Run("from_subdirectory_reads_root_exceptions", func(t *testing.T) {
+		git := gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		writeFile(t, exceptionsFile, "history:\n  allow:\n    - file: "+file+"\n      reason: rotated\n")
+		commitPlain(t, git, file, plainSecrets)
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+		t.Chdir("secrets")
+
+		code, stderr := runHere(t, nil, "--check-history", "app.yaml")
+
+		assert.Equal(t, 0, code)
+		assert.Empty(t, stderr)
+	})
+
+	t.Run("dubious_ownership", func(t *testing.T) {
+		gitRepoIn(t)
+		writeFile(t, ".sops.yaml", onlySecrets)
+		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+		code, stderr := runHere(t, nil, "--check-history", file)
+
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"--check-history: git refuses this repository because another user owns it; "+
+			"trust it with git config --global --add safe.directory <path>\n", stderr)
+	})
+
 	t.Run("warning_exits_zero", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)

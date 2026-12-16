@@ -56,6 +56,13 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	if !found {
 		return exitOK
 	}
+	if cli.checkHistory {
+		// The history check moves to the top of the work tree (see newHistory).
+		if path, err = filepath.Abs(path); err != nil {
+			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
+			return exitError
+		}
+	}
 	cfg, err := loadConfig(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
@@ -67,7 +74,7 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 
 	var history *historyChecker
 	if cli.checkHistory {
-		history, err = newHistory(cfg, cli.requireAll, getenv)
+		history, cli.files, err = newHistory(cfg, cli, getenv)
 		if err != nil {
 			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 			return exitError
@@ -77,30 +84,69 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	return checkFiles(cfg, cli, history, stderr)
 }
 
-// newHistory reads the decryption order from the environment, then opens the
-// repository and loads the exceptions, both from the working directory, which
-// is the repository root. The errors are the texts printed: those of git and
-// sops are never passed on.
-func newHistory(cfg *sopsConfig, requireAll bool, getenv func(string) string) (*historyChecker, error) {
+// newHistory reads the decryption order from the environment, opens the
+// repository, moves to the top of its work tree and loads the exceptions
+// there. git prints paths from the top, so the files of cli, given from the
+// working directory, are returned from the top too: pre-commit runs at the
+// top, a person running the hook by hand may not. The errors are the texts
+// printed: those of git and sops are never passed on.
+func newHistory(cfg *sopsConfig, cli cliArgs, getenv func(string) string) (*historyChecker, []string, error) {
 	order, err := parseDecryptionOrder(getenv(decryptionOrderEnv))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	repo, err := openGitRepo()
 	switch {
 	case errors.Is(err, errNotGitRepo):
-		return nil, errors.New("--check-history needs a git repository")
+		return nil, nil, errors.New("--check-history needs a git repository")
+	case errors.Is(err, errDubiousOwnership):
+		return nil, nil, errors.New("--check-history: git refuses this repository because another user owns it; " +
+			"trust it with git config --global --add safe.directory <path>")
 	case errors.Is(err, errShallowClone):
-		return nil, errors.New("--check-history needs the full git history (this clone is shallow): " +
+		return nil, nil, errors.New("--check-history needs the full git history (this clone is shallow): " +
 			"run git fetch --unshallow, or drop the flag")
 	case err != nil:
-		return nil, errHistoryGit
+		return nil, nil, errHistoryGit
+	}
+	files, err := moveToTop(repo, cli.files)
+	if err != nil {
+		return nil, nil, err
 	}
 	ex, err := loadExceptions(exceptionsFile)
 	if err != nil {
+		return nil, nil, err
+	}
+	opts := historyOptions{requireAll: cli.requireAll, exceptions: ex, decryptionOrder: order}
+	return newHistoryChecker(repo, cfg, opts), files, nil
+}
+
+// moveToTop changes the working directory to the top of the work tree and
+// returns files from there. At the top the files are returned as given.
+func moveToTop(repo *gitRepo, files []string) ([]string, error) {
+	prefix, toTop, err := repo.location()
+	if err != nil {
+		return nil, errHistoryGit
+	}
+	if prefix == "" {
+		return files, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
 		return nil, err
 	}
-	return newHistoryChecker(repo, cfg, historyOptions{requireAll: requireAll, exceptions: ex, decryptionOrder: order}), nil
+	fromTop := make([]string, len(files))
+	for i, file := range files {
+		if filepath.IsAbs(file) {
+			if file, err = filepath.Rel(wd, file); err != nil {
+				return nil, err
+			}
+		}
+		fromTop[i] = filepath.Join(filepath.FromSlash(prefix), file)
+	}
+	if err := os.Chdir(toTop); err != nil {
+		return nil, err
+	}
+	return fromTop, nil
 }
 
 // cliArgs is the parsed command line.

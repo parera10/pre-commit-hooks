@@ -472,6 +472,43 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, []string{edited, renamed}, blobsOf(versions))
 	})
 
+	t.Run("pathspec_environment", func(t *testing.T) {
+		git := gitRepoIn(t)
+		commitPlain(t, git, "a.yaml", "v1\n")
+		t.Setenv("GIT_GLOB_PATHSPECS", "1")
+		t.Setenv("GIT_ICASE_PATHSPECS", "1")
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+
+		versions, err := repo.pathVersions("a.yaml")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{gitOutput(t, "rev-parse", "HEAD:a.yaml")}, blobsOf(versions))
+	})
+
+	for _, setting := range [][2]string{
+		{"diff.orderFile", ".gitorder"}, // a file that does not exist
+		{"i18n.logOutputEncoding", "UTF-16"},
+	} {
+		t.Run("config_"+setting[0], func(t *testing.T) {
+			git := gitRepoIn(t)
+			commitPlain(t, git, "a.yaml", "v1\n")
+			commitPlain(t, git, "b.yaml", "v1\n")
+			git("rm", "-q", "b.yaml")
+			git("config", setting[0], setting[1])
+			repo, err := openGitRepo()
+			require.NoError(t, err)
+
+			versions, err := repo.pathVersions("a.yaml")
+			require.NoError(t, err)
+			deletions, err := repo.stagedDeletions()
+			require.NoError(t, err)
+
+			assert.Len(t, versions, 1)
+			assert.Len(t, deletions, 1)
+		})
+	}
+
 	t.Run("show_root_config", func(t *testing.T) {
 		git := gitRepoIn(t)
 		git("config", "log.showRoot", "false")
