@@ -11,7 +11,7 @@ import (
 
 func TestLoadExceptions(t *testing.T) {
 	t.Run("missing file gives no exceptions", func(t *testing.T) {
-		exc, err := LoadExceptions(filepath.Join(t.TempDir(), exceptionsFile))
+		exc, err := loadExceptions(filepath.Join(t.TempDir(), exceptionsFile))
 		require.NoError(t, err)
 		assert.Empty(t, exc.allow)
 	})
@@ -25,9 +25,9 @@ func TestLoadExceptions(t *testing.T) {
     - file: certs/legacy.bin    # no key: every match of the file
       reason: rotated at the source on 2026-12-13, old value revoked
 `)
-		exc, err := LoadExceptions(path)
+		exc, err := loadExceptions(path)
 		require.NoError(t, err)
-		assert.Equal(t, []Allowance{
+		assert.Equal(t, []allowance{
 			{File: "k8s/app-secret.yaml", Key: "data:username", Reason: "not a credential"},
 			{File: "certs/legacy.bin", Reason: "rotated at the source on 2026-12-13, old value revoked"},
 		}, exc.allow)
@@ -73,7 +73,7 @@ func TestLoadExceptions(t *testing.T) {
 	}
 	for _, tc := range errorCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadExceptions(writeExceptions(t, tc.content))
+			_, err := loadExceptions(writeExceptions(t, tc.content))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 		})
@@ -81,7 +81,7 @@ func TestLoadExceptions(t *testing.T) {
 }
 
 func TestExceptionsAllows(t *testing.T) {
-	exc := Exceptions{allow: []Allowance{
+	exc := historyExceptions{allow: []allowance{
 		{File: "k8s/a.yaml", Key: "data:username", Reason: "r"},
 		{File: "certs/legacy.bin", Reason: "r"},
 		{File: "config/app.yaml", Key: rootPath, Reason: "r"},

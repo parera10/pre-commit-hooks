@@ -175,12 +175,12 @@ func TestWholeMatchHandAddedListComment(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			data, identity := encryptFixtureKey(t, formats.Yaml, []byte("l:\n  - a\n  - b\n"), Options{})
+			data, identity := encryptFixtureKey(t, formats.Yaml, []byte("l:\n  - a\n  - b\n"), encryptionOptions{})
 			data = []byte(strings.Replace(string(data), "    - ENC", "    # added by hand\n    - ENC", 1))
 			require.Contains(t, string(data), "# added by hand")
 			useSopsKey(t, identity)
 
-			loaded, ok := LoadEncrypted("a.yaml", data)
+			loaded, ok := loadEncrypted("a.yaml", data)
 			require.True(t, ok)
 			d, err := decryptFile("a.yaml", loaded, sopsDecryptionOrder)
 			require.NoError(t, err)

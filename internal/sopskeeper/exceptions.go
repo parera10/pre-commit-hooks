@@ -17,73 +17,73 @@ import (
 // a history match.
 const exceptionsFile = ".sops-keeper.yaml"
 
-// Allowance accepts the history matches of File. With a Key it only accepts
+// allowance accepts the history matches of File. With a Key it only accepts
 // the match of that key path, as the hook prints it.
-type Allowance struct {
+type allowance struct {
 	File   string `yaml:"file"`
 	Key    string `yaml:"key"`
 	Reason string `yaml:"reason"`
 }
 
-// Exceptions is a parsed .sops-keeper.yaml.
-type Exceptions struct {
-	allow []Allowance
+// historyExceptions is a parsed .sops-keeper.yaml.
+type historyExceptions struct {
+	allow []allowance
 }
 
 type exceptionsDoc struct {
 	History struct {
-		Allow []Allowance `yaml:"allow"`
+		Allow []allowance `yaml:"allow"`
 	} `yaml:"history"`
 }
 
-// LoadExceptions parses the file at path. A missing file gives no exceptions.
-func LoadExceptions(filePath string) (Exceptions, error) {
+// loadExceptions parses the file at path. A missing file gives no exceptions.
+func loadExceptions(filePath string) (historyExceptions, error) {
 	data, err := os.ReadFile(filePath)
 	if errors.Is(err, os.ErrNotExist) {
-		return Exceptions{}, nil
+		return historyExceptions{}, nil
 	}
 	if err != nil {
-		return Exceptions{}, fmt.Errorf("%s: %w", exceptionsFile, err)
+		return historyExceptions{}, fmt.Errorf("%s: %w", exceptionsFile, err)
 	}
 	var doc exceptionsDoc
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return Exceptions{}, fmt.Errorf("%s: %w", exceptionsFile, err)
+		return historyExceptions{}, fmt.Errorf("%s: %w", exceptionsFile, err)
 	}
 	for i, a := range doc.History.Allow {
 		if strings.TrimSpace(a.File) == "" {
-			return Exceptions{}, fmt.Errorf("%s: entry %d: file is required", exceptionsFile, i+1)
+			return historyExceptions{}, fmt.Errorf("%s: entry %d: file is required", exceptionsFile, i+1)
 		}
 		if strings.TrimSpace(a.Reason) == "" {
-			return Exceptions{}, fmt.Errorf("%s: entry %d: reason is required", exceptionsFile, i+1)
+			return historyExceptions{}, fmt.Errorf("%s: entry %d: reason is required", exceptionsFile, i+1)
 		}
 		// The placeholder stands for every key that cannot be printed, so it
 		// would accept matches nobody has seen.
 		if slices.Contains(strings.Split(a.Key, ":"), unprintableKey) {
-			return Exceptions{}, fmt.Errorf("%s: entry %d: key %q is not a key path; "+
+			return historyExceptions{}, fmt.Errorf("%s: entry %d: key %q is not a key path; "+
 				"leave key out to cover the whole file", exceptionsFile, i+1, a.Key)
 		}
 	}
-	return Exceptions{allow: doc.History.Allow}, nil
+	return historyExceptions{allow: doc.History.Allow}, nil
 }
 
 // Allows reports whether a match of keyPath in file is accepted. An entry's
 // key is the path as printed, so (root) stands for the empty path of a
 // top-level comment.
-func (e Exceptions) Allows(file, keyPath string) bool {
+func (e historyExceptions) Allows(file, keyPath string) bool {
 	if keyPath == "" {
 		keyPath = rootPath
 	}
-	return e.matches(file, func(a Allowance) bool { return a.Key == "" || a.Key == keyPath })
+	return e.matches(file, func(a allowance) bool { return a.Key == "" || a.Key == keyPath })
 }
 
 // AllowsFile reports whether every match of file is accepted.
-func (e Exceptions) AllowsFile(file string) bool {
-	return e.matches(file, func(a Allowance) bool { return a.Key == "" })
+func (e historyExceptions) AllowsFile(file string) bool {
+	return e.matches(file, func(a allowance) bool { return a.Key == "" })
 }
 
-func (e Exceptions) matches(file string, keyOK func(Allowance) bool) bool {
+func (e historyExceptions) matches(file string, keyOK func(allowance) bool) bool {
 	want := cleanSlash(file)
 	for _, a := range e.allow {
 		if cleanSlash(a.File) == want && keyOK(a) {

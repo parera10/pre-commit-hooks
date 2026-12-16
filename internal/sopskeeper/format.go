@@ -16,6 +16,26 @@ import (
 	"github.com/getsops/sops/v3/stores/yaml"
 )
 
+// probeOrder is the order in which formats are tried when the one implied by
+// the path holds no sops metadata.
+var probeOrder = []formats.Format{
+	formats.Yaml,
+	formats.Json,
+	formats.Dotenv,
+	formats.Ini,
+	formats.Binary,
+}
+
+// binaryDataKey is the only key of the tree sops' binary store writes: its
+// value is the whole file.
+const binaryDataKey = "data"
+
+// sopsMetadataKey matches the sops metadata entry of every store: the sops:
+// key of YAML, the "sops" key of JSON (and binary), the sops_ keys of dotenv
+// and the [sops] section of INI. Each is anchored to the start of a line, as
+// sops writes it: a "sops" key inside a one-line JSON literal of a test is not.
+var sopsMetadataKey = regexp.MustCompile(`(?m)^sops:|^\s*"sops"\s*:|^sops_\w+=|^\[sops\]`)
+
 // storeFor returns the sops store that reads and writes the format.
 func storeFor(format formats.Format) sops.Store {
 	switch format {
@@ -34,23 +54,13 @@ func storeFor(format formats.Format) sops.Store {
 	}
 }
 
-// probeOrder is the order in which formats are tried when the one implied by
-// the path holds no sops metadata.
-var probeOrder = []formats.Format{
-	formats.Yaml,
-	formats.Json,
-	formats.Dotenv,
-	formats.Ini,
-	formats.Binary,
-}
-
-// Loaded is a file recognised as sops-encrypted, with the format it was read in.
-type Loaded struct {
+// encryptedFile is a file recognised as sops-encrypted, with the format it was read in.
+type encryptedFile struct {
 	Format formats.Format
 	Tree   sops.Tree
 }
 
-// LoadEncrypted reports whether data is a sops-encrypted file. The format
+// loadEncrypted reports whether data is a sops-encrypted file. The format
 // implied by path is tried first, then the rest in probeOrder, so an encrypted
 // file saved under an unrelated name (.env.production, kubeconfig) is found.
 // The rest are tried only when data holds an encrypted value: every sops file
@@ -61,16 +71,16 @@ type Loaded struct {
 // binary only when its tree is the binary envelope with its data encrypted
 // (or empty, as sops leaves an empty file); anything else is read as JSON, so
 // a value added by hand, or a data pasted in clear, is checked like any other.
-func LoadEncrypted(path string, data []byte) (Loaded, bool) {
+func loadEncrypted(path string, data []byte) (encryptedFile, bool) {
 	byPath := formats.FormatForPath(path)
 	if tree, ok := loadAs(byPath, data); ok {
 		if byPath == formats.Binary && !isEncryptedEnvelope(tree.Branches) {
-			return Loaded{Format: formats.Json, Tree: tree}, true
+			return encryptedFile{Format: formats.Json, Tree: tree}, true
 		}
-		return Loaded{Format: byPath, Tree: tree}, true
+		return encryptedFile{Format: byPath, Tree: tree}, true
 	}
 	if !bytes.Contains(data, []byte(encryptedPrefix)) {
-		return Loaded{}, false
+		return encryptedFile{}, false
 	}
 
 	for _, format := range probeOrder {
@@ -78,15 +88,11 @@ func LoadEncrypted(path string, data []byte) (Loaded, bool) {
 			continue
 		}
 		if tree, ok := loadAs(format, data); ok {
-			return Loaded{Format: format, Tree: tree}, true
+			return encryptedFile{Format: format, Tree: tree}, true
 		}
 	}
-	return Loaded{}, false
+	return encryptedFile{}, false
 }
-
-// binaryDataKey is the only key of the tree sops' binary store writes: its
-// value is the whole file.
-const binaryDataKey = "data"
 
 // binaryEnvelope returns the value of the single data item of branches, when
 // branches is exactly the tree sops' binary store writes.
@@ -114,17 +120,11 @@ func loadAs(format formats.Format, data []byte) (sops.Tree, bool) {
 	return tree, err == nil && hasMetadata
 }
 
-// sopsMetadataKey matches the sops metadata entry of every store: the sops:
-// key of YAML, the "sops" key of JSON (and binary), the sops_ keys of dotenv
-// and the [sops] section of INI. Each is anchored to the start of a line, as
-// sops writes it: a "sops" key inside a one-line JSON literal of a test is not.
-var sopsMetadataKey = regexp.MustCompile(`(?m)^sops:|^\s*"sops"\s*:|^sops_\w+=|^\[sops\]`)
-
-// HasSopsMarks reports whether data looks like a file encrypted by sops: it
+// hasSopsMarks reports whether data looks like a file encrypted by sops: it
 // holds an encrypted value and a sops metadata entry. A file with both that
-// LoadEncrypted rejects was broken after sops wrote it (by a hand edit); the
+// loadEncrypted rejects was broken after sops wrote it (by a hand edit); the
 // metadata entry keeps out documents that only quote an encrypted value.
-func HasSopsMarks(data []byte) bool {
+func hasSopsMarks(data []byte) bool {
 	return bytes.Contains(data, []byte(encryptedPrefix)) && sopsMetadataKey.Match(data)
 }
 
@@ -135,15 +135,15 @@ func HasSopsMarks(data []byte) bool {
 // documentation or a test fixture.
 func mayBeSopsFile(path string) bool {
 	base := filepath.Base(path)
-	isStructured := IsStructured(formats.FormatForPath(path))
+	structured := isStructured(formats.FormatForPath(path))
 	hasNoExtension := filepath.Ext(base) == ""
 	isEnvVariant := strings.Contains(base, ".env.")
 	isEnc := strings.HasSuffix(base, ".enc")
-	return isStructured || hasNoExtension || isEnvVariant || isEnc
+	return structured || hasNoExtension || isEnvVariant || isEnc
 }
 
-// IsStructured reports whether the format has keys that can be encrypted
+// isStructured reports whether the format has keys that can be encrypted
 // selectively; binary files are encrypted as a whole.
-func IsStructured(f formats.Format) bool {
+func isStructured(f formats.Format) bool {
 	return f != formats.Binary
 }

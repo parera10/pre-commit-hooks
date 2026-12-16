@@ -66,7 +66,7 @@ func TestRuleFor(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, ".sops.yaml"), tt.config)
-			cfg, err := LoadConfig(filepath.Join(dir, ".sops.yaml"))
+			cfg, err := loadConfig(filepath.Join(dir, ".sops.yaml"))
 			require.NoError(t, err)
 			require.NotNil(t, cfg)
 
@@ -91,7 +91,7 @@ func TestRuleFor(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "infra", ".sops.yaml"), "creation_rules:\n  - path_regex: '^secrets/'\n")
 		t.Chdir(dir)
-		cfg, err := LoadConfig(filepath.Join("infra", ".sops.yaml"))
+		cfg, err := loadConfig(filepath.Join("infra", ".sops.yaml"))
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
 
@@ -105,13 +105,13 @@ func TestRuleFor(t *testing.T) {
 	t.Run("options_are_loaded", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, ".sops.yaml"), "creation_rules:\n  - encrypted_regex: '^p$'\n")
-		cfg, err := LoadConfig(filepath.Join(dir, ".sops.yaml"))
+		cfg, err := loadConfig(filepath.Join(dir, ".sops.yaml"))
 		require.NoError(t, err)
 
 		rule, err := cfg.RuleFor(filepath.Join(dir, "a.yaml"))
 
 		require.NoError(t, err)
-		assert.Equal(t, "^p$", rule.EncryptedRegex)
+		assert.Equal(t, "^p$", rule.Options.EncryptedRegex)
 	})
 }
 
@@ -157,7 +157,7 @@ func TestRuleFor_matchesSops(t *testing.T) {
 				configPath := filepath.Join(cc.configDir, ".sops.yaml")
 				writeFile(t, configPath, sopsRulesYAML(cc.paths, recipient))
 
-				cfg, err := LoadConfig(configPath)
+				cfg, err := loadConfig(configPath)
 				require.NoError(t, err)
 				ours, ourErr := cfg.RuleFor(file)
 
@@ -205,7 +205,7 @@ func TestLoadConfig(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".sops.yaml")
 		writeFile(t, path, "stores:\n  json:\n    indent: 2\n")
 
-		cfg, err := LoadConfig(path)
+		cfg, err := loadConfig(path)
 
 		require.NoError(t, err)
 		assert.Nil(t, cfg)
@@ -215,13 +215,13 @@ func TestLoadConfig(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".sops.yaml")
 		writeFile(t, path, "creation_rules: [\n")
 
-		_, err := LoadConfig(path)
+		_, err := loadConfig(path)
 
 		require.Error(t, err)
 	})
 
 	t.Run("missing_file", func(t *testing.T) {
-		_, err := LoadConfig(filepath.Join(t.TempDir(), ".sops.yaml"))
+		_, err := loadConfig(filepath.Join(t.TempDir(), ".sops.yaml"))
 
 		require.Error(t, err)
 	})
@@ -230,7 +230,7 @@ func TestLoadConfig(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".sops.yaml")
 		writeFile(t, path, "creation_rules:\n  - age: x\n    kms: y\n    key_groups:\n      - age: [z]\n")
 
-		cfg, err := LoadConfig(path)
+		cfg, err := loadConfig(path)
 
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
@@ -245,9 +245,8 @@ func TestFindConfigPath(t *testing.T) {
 	}
 
 	t.Run("flag_wins_over_env", func(t *testing.T) {
-		got, found, err := FindConfigPath("flag.yaml", env(map[string]string{"SOPS_CONFIG": "env.yaml"}))
+		got, found := findConfigPath("flag.yaml", env(map[string]string{"SOPS_CONFIG": "env.yaml"}))
 
-		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, "flag.yaml", got)
 	})
@@ -257,9 +256,8 @@ func TestFindConfigPath(t *testing.T) {
 		writeFile(t, filepath.Join(dir, ".sops.yaml"), "creation_rules: []\n")
 		t.Chdir(dir)
 
-		got, found, err := FindConfigPath("", env(map[string]string{"SOPS_CONFIG": "env.yaml"}))
+		got, found := findConfigPath("", env(map[string]string{"SOPS_CONFIG": "env.yaml"}))
 
-		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, "env.yaml", got)
 	})
@@ -270,9 +268,8 @@ func TestFindConfigPath(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0o755))
 		t.Chdir(filepath.Join(dir, "sub"))
 
-		got, found, err := FindConfigPath("", env(nil))
+		got, found := findConfigPath("", env(nil))
 
-		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, ".."+string(filepath.Separator)+".sops.yaml", filepath.FromSlash(got))
 	})
@@ -280,9 +277,8 @@ func TestFindConfigPath(t *testing.T) {
 	t.Run("nothing_found", func(t *testing.T) {
 		t.Chdir(t.TempDir())
 
-		_, found, err := FindConfigPath("", env(nil))
+		_, found := findConfigPath("", env(nil))
 
-		require.NoError(t, err)
 		assert.False(t, found)
 	})
 }

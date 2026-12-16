@@ -14,6 +14,15 @@ import (
 	"github.com/getsops/sops/v3/logging"
 )
 
+// errCannotDecrypt is returned when the file cannot be decrypted with the
+// keys of whoever runs the hook. It stands alone: sops' own error can quote
+// values or comments, so it is never wrapped.
+var errCannotDecrypt = errors.New("cannot decrypt it")
+
+// decryptionOrderEnv is the variable sops decrypt reads its decryption order
+// from, as --decryption-order.
+const decryptionOrderEnv = "SOPS_DECRYPTION_ORDER"
+
 // init silences every sops logger for the whole package, not only decryption:
 // Tree.Decrypt logs a comment it cannot decrypt, with its text, at warning
 // level, and sops' loggers write to stderr. The hook prints only paths. The
@@ -23,15 +32,6 @@ func init() {
 		logger.SetOutput(io.Discard)
 	}
 }
-
-// errCannotDecrypt is returned when the file cannot be decrypted with the
-// keys of whoever runs the hook. It stands alone: sops' own error can quote
-// values or comments, so it is never wrapped.
-var errCannotDecrypt = errors.New("cannot decrypt it")
-
-// decryptionOrderEnv is the variable sops decrypt reads its decryption order
-// from, as --decryption-order.
-const decryptionOrderEnv = "SOPS_DECRYPTION_ORDER"
 
 // parseDecryptionOrder reads a decryption order as sops decrypt does: a comma
 // separated list of key types, tried in that order before any other type of
@@ -124,7 +124,7 @@ func (c *collectingCipher) Encrypt(any, []byte, string) (string, error) {
 //
 // loaded is consumed: its tree is decrypted in place and holds plaintext
 // afterwards, even if decryptFile fails.
-func decryptFile(file string, loaded Loaded, decryptionOrder []string) (decryptedFile, error) {
+func decryptFile(file string, loaded encryptedFile, decryptionOrder []string) (decryptedFile, error) {
 	fail := fmt.Errorf("%s: %w", file, errCannotDecrypt)
 
 	paths := printablePaths(loaded.Tree.Branches, loaded.Format)
@@ -145,7 +145,7 @@ func decryptFile(file string, loaded Loaded, decryptionOrder []string) (decrypte
 
 	return decryptedFile{
 		Format:   loaded.Format,
-		Whole:    !IsStructured(loaded.Format) || !OptionsFromMetadata(loaded.Tree.Metadata).SelectsWhatToEncrypt(),
+		Whole:    !isStructured(loaded.Format) || !optionsFromMetadata(loaded.Tree.Metadata).SelectsWhatToEncrypt(),
 		Branches: loaded.Tree.Branches,
 		Secrets:  cipher.secrets,
 	}, nil

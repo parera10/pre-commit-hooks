@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// errHistoryGit is the text printed for a git failure while reading history.
+var errHistoryGit = errors.New("git failed while reading history")
+
 // Exit codes of the command.
 const (
 	exitOK         = 0
@@ -49,15 +52,11 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		return exitError
 	}
 
-	path, found, err := FindConfigPath(cli.config, getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
-		return exitError
-	}
+	path, found := findConfigPath(cli.config, getenv)
 	if !found {
 		return exitOK
 	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfig(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 		return exitError
@@ -75,14 +74,14 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		}
 	}
 
-	return checkFiles(cfg, cli.files, cli.requireAll, history, stderr)
+	return checkFiles(cfg, cli, history, stderr)
 }
 
 // newHistory reads the decryption order from the environment, then opens the
 // repository and loads the exceptions, both from the working directory, which
 // is the repository root. The errors are the texts printed: those of git and
 // sops are never passed on.
-func newHistory(cfg *Config, requireAll bool, getenv func(string) string) (*historyChecker, error) {
+func newHistory(cfg *sopsConfig, requireAll bool, getenv func(string) string) (*historyChecker, error) {
 	order, err := parseDecryptionOrder(getenv(decryptionOrderEnv))
 	if err != nil {
 		return nil, err
@@ -97,15 +96,12 @@ func newHistory(cfg *Config, requireAll bool, getenv func(string) string) (*hist
 	case err != nil:
 		return nil, errHistoryGit
 	}
-	ex, err := LoadExceptions(exceptionsFile)
+	ex, err := loadExceptions(exceptionsFile)
 	if err != nil {
 		return nil, err
 	}
-	return newHistoryChecker(repo, cfg, requireAll, ex, order), nil
+	return newHistoryChecker(repo, cfg, historyOptions{requireAll: requireAll, exceptions: ex, decryptionOrder: order}), nil
 }
-
-// errHistoryGit is the text printed for a git failure while reading history.
-var errHistoryGit = errors.New("git failed while reading history")
 
 // cliArgs is the parsed command line.
 type cliArgs struct {
@@ -167,21 +163,21 @@ func fileExists(name string) bool {
 // checkFiles checks every file in order and prints its violations together.
 // With history set, each file is also compared with its plaintext versions in
 // git history; its warnings come after its violations and do not fail the run.
-func checkFiles(cfg *Config, files []string, requireAll bool, history *historyChecker, stderr io.Writer) int {
+func checkFiles(cfg *sopsConfig, cli cliArgs, history *historyChecker, stderr io.Writer) int {
 	configName := filepath.Base(cfg.Path)
 	code := exitOK
 
 	if history != nil {
-		if err := history.prefetch(files); err != nil {
+		if err := history.prefetch(cli.files); err != nil {
 			printError(stderr, configName, "--check-history", err)
 			return exitError
 		}
 	}
-	for _, file := range files {
-		violations, err := CheckFile(cfg, file, requireAll)
-		var warnings []Warning
+	for _, file := range cli.files {
+		violations, err := checkFile(cfg, file, cli.requireAll)
+		var warnings []warning
 		if err == nil && history != nil {
-			var leaked []Violation
+			var leaked []violation
 			leaked, warnings, err = history.Check(file)
 			violations = append(violations, leaked...)
 		}
@@ -191,11 +187,11 @@ func checkFiles(cfg *Config, files []string, requireAll bool, history *historyCh
 		}
 
 		for _, v := range violations {
-			fmt.Fprintln(stderr, FormatViolation(v, configName))
+			fmt.Fprintln(stderr, formatViolation(v, configName))
 			code = exitViolations
 		}
 		for _, w := range warnings {
-			fmt.Fprintln(stderr, FormatWarning(w))
+			fmt.Fprintln(stderr, formatWarning(w))
 		}
 	}
 	return code
@@ -203,7 +199,7 @@ func checkFiles(cfg *Config, files []string, requireAll bool, history *historyCh
 
 // printError prints the error that stops the run while checking file.
 func printError(stderr io.Writer, configName, file string, err error) {
-	var configErr *ConfigError
+	var configErr *configError
 	switch {
 	case errors.As(err, &configErr):
 		fmt.Fprintf(stderr, "sops-keeper: %s: %v\n", configName, err)

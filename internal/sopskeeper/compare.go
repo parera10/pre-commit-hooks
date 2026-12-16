@@ -15,7 +15,7 @@ import (
 type plainVersion struct {
 	// Path is where the version lived in the history of the file.
 	Path string
-	// Commit is the short (7 characters) hash of the commit.
+	// Commit is the short hash of the commit (shortCommitLength characters).
 	Commit string
 	// Format is the one to parse Data with.
 	Format formats.Format
@@ -38,9 +38,6 @@ type loadedVersion struct {
 }
 
 func loadVersion(v plainVersion) loadedVersion {
-	if !isKnownFormat(v.Format) {
-		return loadedVersion{}
-	}
 	branches, err := storeFor(v.Format).LoadPlainFile(v.Data)
 	if err != nil {
 		return loadedVersion{}
@@ -51,12 +48,6 @@ func loadVersion(v plainVersion) loadedVersion {
 	return loadedVersion{branches: branches, ok: true}
 }
 
-// isKnownFormat reports whether storeFor has a store for f (it panics for
-// anything else).
-func isKnownFormat(f formats.Format) bool {
-	return slices.Contains(probeOrder, f)
-}
-
 // wholeMatch returns the first version identical to d, for a file that sops
 // encrypts as a whole. A binary file is compared byte for byte. A structured
 // file is compared by its pairs of key path and value, whatever their order
@@ -65,7 +56,7 @@ func isKnownFormat(f formats.Format) bool {
 // file that is the binary envelope (encrypted with --input-type binary under
 // a structured name) is also compared by its data, byte for byte.
 func wholeMatch(d decryptedFile, versions []plainVersion) (plainVersion, bool) {
-	if !IsStructured(d.Format) {
+	if !isStructured(d.Format) {
 		var content []byte
 		for _, s := range d.Secrets {
 			content = append(content, s.Value...)
@@ -192,18 +183,16 @@ func walkValue(out []string, path string, value any) []string {
 // textsOf returns the texts of the scalars and the comments of the tree.
 func textsOf(branches sops.TreeBranches) map[string]bool {
 	texts := map[string]bool{}
-	collectTexts(branches, texts, texts)
+	collectTexts(branches, texts)
 	return texts
 }
 
-// collectTexts adds the comments of the tree to comments and its scalars to
-// scalars; either may be nil. Both a comment and its trimmed text are added.
-func collectTexts(branches sops.TreeBranches, scalars, comments map[string]bool) {
+// collectTexts adds the scalars and the comments of the tree to texts. Both a
+// comment and its trimmed text are added.
+func collectTexts(branches sops.TreeBranches, texts map[string]bool) {
 	addComment := func(c sops.Comment) {
-		if comments != nil {
-			comments[c.Value] = true
-			comments[strings.TrimSpace(c.Value)] = true
-		}
+		texts[c.Value] = true
+		texts[strings.TrimSpace(c.Value)] = true
 	}
 	var visit func(value any)
 	visitBranch := func(branch sops.TreeBranch) {
@@ -227,9 +216,7 @@ func collectTexts(branches sops.TreeBranches, scalars, comments map[string]bool)
 			addComment(v)
 		case nil:
 		default:
-			if scalars != nil {
-				scalars[fmt.Sprint(v)] = true
-			}
+			texts[fmt.Sprint(v)] = true
 		}
 	}
 	for _, branch := range branches {

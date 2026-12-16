@@ -73,7 +73,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("clean_encrypted", func(t *testing.T) {
 		files := map[string][]byte{
-			"secrets/db.yaml": encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{}),
+			"secrets/db.yaml": encryptFixture(t, formats.Yaml, []byte("token: a\n"), encryptionOptions{}),
 		}
 		code, stderr := runIn(t, runSecretsRule, files, nil, "secrets/db.yaml")
 		assert.Equal(t, 0, code)
@@ -81,7 +81,7 @@ func TestRun(t *testing.T) {
 	})
 
 	t.Run("hand_edited_does_not_print_value", func(t *testing.T) {
-		data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), Options{})
+		data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), encryptionOptions{})
 		files := map[string][]byte{"secrets/db.yaml": replaceNthEncrypted(t, data, 0, "plain-value")}
 		code, stderr := runIn(t, runSecretsRule, files, nil, "secrets/db.yaml")
 		assert.Equal(t, 1, code)
@@ -102,8 +102,8 @@ func TestRun(t *testing.T) {
 		// key, so a line written with the wrong separator, or an indented
 		// comment, becomes a key that holds the secret.
 		const leaked = "c2VjcmV0LXRva2VuLTEyMzQ1Ng"
-		clean := encryptFixture(t, formats.Dotenv, []byte("DB_HOST=db.internal\nDB_TOKEN=a\n"), Options{})
-		cleanINI := encryptFixture(t, formats.Ini, []byte("[main]\nDB_HOST = db.internal\n"), Options{})
+		clean := encryptFixture(t, formats.Dotenv, []byte("DB_HOST=db.internal\nDB_TOKEN=a\n"), encryptionOptions{})
+		cleanINI := encryptFixture(t, formats.Ini, []byte("[main]\nDB_HOST = db.internal\n"), encryptionOptions{})
 
 		tests := []struct {
 			name     string
@@ -264,7 +264,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("unwalkable_encrypted_does_not_print_value", func(t *testing.T) {
 		// sops formats a non-string key with %s in its walk error.
-		data := encryptFixture(t, formats.Yaml, []byte("token: a\n---\nother: b\n"), Options{})
+		data := encryptFixture(t, formats.Yaml, []byte("token: a\n---\nother: b\n"), encryptionOptions{})
 		data = regexp.MustCompile(`(?m)^other: .*$`).ReplaceAll(data, []byte("? {apikey: S3CRETLEAK}\n: x"))
 		files := map[string][]byte{"secrets/db.yaml": data}
 
@@ -472,7 +472,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^token$'\n")
 		commit := commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{EncryptedRegex: "^token$"})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{EncryptedRegex: "^token$"})
 
 		code, stderr := runHere(t, "--check-history", file)
 
@@ -486,7 +486,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
 		commit := commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
+		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, encryptionOptions{})
 
 		code, stderr := runHere(t, "--check-history", file)
 
@@ -500,7 +500,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
 		commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 		useSopsKey(t, "")
 
 		code, stderr := runHere(t, "--check-history", file)
@@ -535,7 +535,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git("rm", "-q", "--", "secrets/old.yaml")
 		// A loose object, as a partial clone lacks it.
 		require.NoError(t, os.Remove(filepath.Join(".git", "objects", blob[:2], blob[2:])))
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 
 		code, stderr := runHere(t, "--check-history", file)
 
@@ -548,7 +548,7 @@ func TestRunCheckHistory(t *testing.T) {
 	t.Run("git_failure", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 		// The repository opens, but no index can be read.
 		index := filepath.Join(t.TempDir(), "index")
 		require.NoError(t, os.WriteFile(index, []byte("not an index"), 0o600))
