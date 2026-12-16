@@ -21,3 +21,7 @@ linters:
         - -ST1021
         - -ST1022
         - -QF1008 # explicit embedded-field selectors (rule.Options.X) are kept on purpose
+formatters:
+  enable:
+    - gofmt
+    - goimports
