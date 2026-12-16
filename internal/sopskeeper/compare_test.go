@@ -182,7 +182,7 @@ func TestWholeMatchHandAddedListComment(t *testing.T) {
 
 			loaded, ok := LoadEncrypted("a.yaml", data)
 			require.True(t, ok)
-			d, err := decryptFile("a.yaml", loaded)
+			d, err := decryptFile("a.yaml", loaded, sopsDecryptionOrder)
 			require.NoError(t, err)
 
 			_, matched := wholeMatch(d, []plainVersion{version("aaaaaaa", formats.Yaml, tt.version)})

@@ -3,6 +3,8 @@ package sopskeeper
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/getsops/sops/v3/logging"
+	"github.com/getsops/sops/v3/pgp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,7 +73,7 @@ func TestDecryptFile(t *testing.T) {
 			loaded, ok := LoadEncrypted(map[formats.Format]string{formats.Yaml: "a.yaml", formats.Binary: "a.bin"}[tt.format], data)
 			require.True(t, ok)
 
-			got, err := decryptFile("a", loaded)
+			got, err := decryptFile("a", loaded, sopsDecryptionOrder)
 			require.NoError(t, err)
 			assert.Equal(t, tt.whole, got.Whole)
 			assert.Equal(t, tt.format, got.Format)
@@ -88,13 +91,81 @@ func TestDecryptFile(t *testing.T) {
 		loaded, ok := LoadEncrypted("a.yaml", data)
 		require.True(t, ok)
 
-		_, err := decryptFile("a.yaml", loaded)
+		_, err := decryptFile("a.yaml", loaded, sopsDecryptionOrder)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, errCannotDecrypt))
 		assert.Equal(t, "a.yaml: cannot decrypt it", err.Error())
 		assert.NotContains(t, err.Error(), secret)
 		assert.NotContains(t, err.Error(), "app")
 	})
+}
+
+// TestDecryptFileDecryptionOrder decrypts a file whose key group lists a PGP
+// key before the age key that holds the data key. A fake gpg records whether
+// sops tried the PGP key: like sops decrypt, the hook tries age first unless
+// SOPS_DECRYPTION_ORDER says otherwise.
+func TestDecryptFileDecryptionOrder(t *testing.T) {
+	tests := []struct {
+		name      string
+		order     string
+		wantTried bool
+	}{
+		{name: "sops_default", order: "", wantTried: false},
+		{name: "pgp_first", order: "pgp,age", wantTried: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data, identity := encryptFixtureKey(t, formats.Yaml, []byte("token: s3cret\n"), Options{})
+			useSopsKey(t, identity)
+			marker := filepath.Join(t.TempDir(), "gpg-ran")
+			fakeGPG := filepath.Join(t.TempDir(), "gpg")
+			require.NoError(t, os.WriteFile(fakeGPG, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o700))
+			t.Setenv("SOPS_GPG_EXEC", fakeGPG)
+			loaded, ok := LoadEncrypted("a.yaml", data)
+			require.True(t, ok)
+			pgpKey := pgp.NewMasterKeyFromFingerprint("0000000000000000000000000000000000000000")
+			pgpKey.EncryptedKey = "-----BEGIN PGP MESSAGE-----\n\n-----END PGP MESSAGE-----\n"
+			group := loaded.Tree.Metadata.KeyGroups[0]
+			loaded.Tree.Metadata.KeyGroups[0] = append(sops.KeyGroup{pgpKey}, group...)
+			order, err := parseDecryptionOrder(tt.order)
+			require.NoError(t, err)
+
+			_, err = decryptFile("a.yaml", loaded, order)
+
+			require.NoError(t, err)
+			_, statErr := os.Stat(marker)
+			assert.Equal(t, tt.wantTried, statErr == nil)
+		})
+	}
+}
+
+func TestParseDecryptionOrder(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    []string
+		wantErr bool
+	}{
+		{name: "unset_is_sops_default", value: "", want: []string{"age", "pgp"}},
+		{name: "one_type", value: "age", want: []string{"age"}},
+		{name: "kept_in_order", value: "pgp,age,azure_kv", want: []string{"pgp", "age", "azure_kv"}},
+		{name: "duplicate", value: "age,pgp,age", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := parseDecryptionOrder(tt.value)
+
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Equal(t, `SOPS_DECRYPTION_ORDER: duplicate decryption key type "age"`, err.Error())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestDecryptFileMovedComment(t *testing.T) {
@@ -120,7 +191,7 @@ func TestDecryptFileMovedComment(t *testing.T) {
 	}
 	loaded.Tree.Branches[0] = top[2:]
 
-	_, err := decryptFile("a.yaml", loaded)
+	_, err := decryptFile("a.yaml", loaded, sopsDecryptionOrder)
 	require.ErrorIs(t, err, errCannotDecrypt)
 	assert.NotContains(t, err.Error(), "ENC[")
 }
@@ -142,7 +213,7 @@ func TestDecryptFileListComment(t *testing.T) {
 
 	loaded, ok := LoadEncrypted("a.yaml", data)
 	require.True(t, ok)
-	got, err := decryptFile("a.yaml", loaded)
+	got, err := decryptFile("a.yaml", loaded, sopsDecryptionOrder)
 	require.NoError(t, err)
 
 	list, isList := got.Branches[0][0].Value.([]any)

@@ -7,10 +7,11 @@ import (
 	"github.com/getsops/sops/v3"
 )
 
-// errMultipleOptions repeats the message sops prints for the same mistake.
+// errMultipleOptions repeats the message sops prints for a .sops.yaml rule
+// with more than one of these options (config/config.go of sops v3.13.3).
 var errMultipleOptions = errors.New(
 	"cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, " +
-		"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex in the same file",
+		"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
 )
 
 // Options are the sops settings that decide which values of a file get encrypted.

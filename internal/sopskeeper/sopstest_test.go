@@ -15,6 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// sopsDecryptionOrder is the order sops decrypt uses when
+// SOPS_DECRYPTION_ORDER is not set.
+var sopsDecryptionOrder = sops.DefaultDecryptionOrder
+
 // encryptFixture encrypts plain with sops and a throwaway age key generated
 // for the call, so no key material lives in the repository.
 func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts Options) []byte {

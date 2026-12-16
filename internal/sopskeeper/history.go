@@ -24,6 +24,8 @@ type historyChecker struct {
 	cfg        *Config
 	requireAll bool
 	ex         Exceptions
+	// decryptionOrder is the order of key types to decrypt with.
+	decryptionOrder []string
 
 	// deleted holds the staged deletions, read by the first Check.
 	deleted     []*deletedCandidate
@@ -52,8 +54,8 @@ type deletedCandidate struct {
 	versionsRead bool
 }
 
-func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions) *historyChecker {
-	return &historyChecker{repo: repo, cfg: cfg, requireAll: requireAll, ex: ex}
+func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions, decryptionOrder []string) *historyChecker {
+	return &historyChecker{repo: repo, cfg: cfg, requireAll: requireAll, ex: ex, decryptionOrder: decryptionOrder}
 }
 
 // Check compares file with its plaintext versions: those of its own path in
@@ -98,7 +100,7 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 		versions[i].Format = loaded.Format
 	}
 
-	decrypted, err := decryptFile(file, loaded)
+	decrypted, err := decryptFile(file, loaded, h.decryptionOrder)
 	if err != nil {
 		return nil, nil, err
 	}

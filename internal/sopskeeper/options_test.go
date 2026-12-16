@@ -16,7 +16,7 @@ func TestOptions(t *testing.T) {
 		assert.Equal(
 			t,
 			"cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, "+
-				"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex in the same file",
+				"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
 			err.Error(),
 		)
 	})

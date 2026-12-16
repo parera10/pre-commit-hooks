@@ -16,8 +16,13 @@ encrypted (`creation_rules[].path_regex`) and which parts of each file
 committing such a file in plaintext, or from adding a plaintext value by hand
 to an already encrypted file. `sops-keeper` rejects the commit in those cases.
 
-It uses sops itself as a library, so the choice of rule, the file format
-detection and the decision of what gets encrypted match sops exactly. By default
+It uses sops v3.13.3 as a library: sops' own stores read and write every file
+format, and sops' own tree walk decides what gets encrypted. Two parts are not
+sops' code. The choice of rule is a copy of sops' unexported rule selection of
+that version, kept in step by a test. The format is detected more widely than
+sops does: sops reads a file in the format of its name (or `--input-type`),
+while the hook also tries the other formats, so an encrypted file under an
+unrelated name (`.env.production`, `kubeconfig`) is still recognised. By default
 it never decrypts anything and needs no keys; only `--check-history` decrypts
 (see [Credentials leaked in git history](#credentials-leaked-in-git-history)).
 It never needs the `sops` binary.
@@ -280,9 +285,14 @@ failing.
 #### Keys that prompt
 
 The data key is obtained at most once per file, and only for a file with
-plaintext versions. It uses the key services of `sops decrypt` with the same
-behaviour: a GPG pinentry or an age plugin may prompt you, as it would for
-`sops decrypt`.
+plaintext versions. It uses sops' local key service (age, PGP, cloud KMS and
+Vault keys, with your credentials), so a GPG pinentry or an age plugin may
+prompt you, as it would for `sops decrypt`. The key types of a key group are
+tried in the order `SOPS_DECRYPTION_ORDER` gives, as in `sops decrypt`, and by
+default age before PGP: in a file with both an age and a PGP key, set
+`SOPS_DECRYPTION_ORDER=age` to keep `gpg` out of the commit when your age key
+is available. A repeated key type in it makes the hook exit with code 2.
+Remote key services (`sops decrypt --keyservice`) are not supported.
 
 ### Output
 
@@ -359,7 +369,9 @@ reading history`), a shallow clone (`--check-history needs the full git
 history (this clone is shallow): run git fetch --unshallow, or drop the flag`),
 missing objects (a partial clone: `--check-history needs the full git history
 (objects are missing, a partial clone?): fetch them, or drop the flag`), an
-invalid `.sops-keeper.yaml`, and a file with plaintext versions that cannot be
+invalid `.sops-keeper.yaml`, a repeated key type in `SOPS_DECRYPTION_ORDER`
+(`SOPS_DECRYPTION_ORDER: duplicate decryption key type "age"`), and a file
+with plaintext versions that cannot be
 decrypted (`<file>: cannot decrypt it to compare with its plaintext history
 (are its sops keys available?)`). Leaked credentials are code `1`.
 

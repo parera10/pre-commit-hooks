@@ -444,6 +444,18 @@ func TestRunCheckHistory(t *testing.T) {
 		assert.Empty(t, stderr)
 	})
 
+	t.Run("duplicate_decryption_order", func(t *testing.T) {
+		getenv := func(name string) string {
+			if name == "SOPS_DECRYPTION_ORDER" {
+				return "age,age"
+			}
+			return ""
+		}
+		code, stderr := runIn(t, runSecretsRule, nil, getenv, "--check-history", "a.yaml")
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"SOPS_DECRYPTION_ORDER: duplicate decryption key type \"age\"\n", stderr)
+	})
+
 	t.Run("not_a_repository", func(t *testing.T) {
 		code, stderr := runIn(t, runSecretsRule, nil, nil, "--check-history", "a.yaml")
 		assert.Equal(t, 2, code)

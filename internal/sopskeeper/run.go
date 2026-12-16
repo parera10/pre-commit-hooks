@@ -68,7 +68,7 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 
 	var history *historyChecker
 	if cli.checkHistory {
-		history, err = newHistory(cfg, cli.requireAll)
+		history, err = newHistory(cfg, cli.requireAll, getenv)
 		if err != nil {
 			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 			return exitError
@@ -78,10 +78,15 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	return checkFiles(cfg, cli.files, cli.requireAll, history, stderr)
 }
 
-// newHistory opens the repository and loads the exceptions, both from the
-// working directory, which is the repository root. The errors are the texts
-// printed: those of git and sops are never passed on.
-func newHistory(cfg *Config, requireAll bool) (*historyChecker, error) {
+// newHistory reads the decryption order from the environment, then opens the
+// repository and loads the exceptions, both from the working directory, which
+// is the repository root. The errors are the texts printed: those of git and
+// sops are never passed on.
+func newHistory(cfg *Config, requireAll bool, getenv func(string) string) (*historyChecker, error) {
+	order, err := parseDecryptionOrder(getenv(decryptionOrderEnv))
+	if err != nil {
+		return nil, err
+	}
 	repo, err := openGitRepo()
 	switch {
 	case errors.Is(err, errNotGitRepo):
@@ -96,7 +101,7 @@ func newHistory(cfg *Config, requireAll bool) (*historyChecker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newHistoryChecker(repo, cfg, requireAll, ex), nil
+	return newHistoryChecker(repo, cfg, requireAll, ex, order), nil
 }
 
 // errHistoryGit is the text printed for a git failure while reading history.

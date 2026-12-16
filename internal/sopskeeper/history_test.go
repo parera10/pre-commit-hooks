@@ -51,7 +51,7 @@ func checkHistory(t *testing.T, file string) ([]Violation, []Warning, error) {
 	require.NoError(t, err)
 	repo, err := openGitRepo()
 	require.NoError(t, err)
-	return newHistoryChecker(repo, cfg, false, ex).Check(file)
+	return newHistoryChecker(repo, cfg, false, ex, sopsDecryptionOrder).Check(file)
 }
 
 // historyStep is one check: the file and what it must report.
@@ -581,7 +581,7 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 		}
 	}
 
-	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
+	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}, sopsDecryptionOrder).findDeletedCandidates()
 
 	require.NoError(t, err)
 	require.Len(t, candidates, 10)
@@ -630,7 +630,7 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 		}
 	}
 
-	violations, _, err := newHistoryChecker(repo, cfg, false, Exceptions{}).Check("db.enc.yaml")
+	violations, _, err := newHistoryChecker(repo, cfg, false, Exceptions{}, sopsDecryptionOrder).Check("db.enc.yaml")
 
 	require.NoError(t, err)
 	require.Len(t, violations, 1)
