@@ -4,3 +4,4 @@
   entry: sops-keeper
   language: golang
   pass_filenames: true
+  require_serial: true

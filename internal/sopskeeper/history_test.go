@@ -671,3 +671,41 @@ func TestIsRename(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckFilesWalksHistoryOnce checks that the history of every checked
+// file and of the deletions that count for them is read with one git log,
+// however many files there are, and that each file still gets its own result.
+func TestCheckFilesWalksHistoryOnce(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", onlySecrets)
+	files := []string{"secrets/a.yaml", "secrets/b.yaml", "secrets/c.yaml"}
+	for _, file := range files {
+		commitPlain(t, git, file, "token: "+file+"\n")
+	}
+	// A migration commit: d.yaml is renamed to d.enc.yaml and encrypted.
+	commitPlain(t, git, "secrets/d.yaml", "token: d\n")
+	git("rm", "-q", "--", "secrets/d.yaml")
+	files = append(files, "secrets/d.enc.yaml")
+	data, identity := encryptFixtureKey(t, formats.Yaml, []byte("token: x\n"), Options{})
+	useSopsKey(t, identity)
+	for _, file := range files {
+		writeFile(t, file, string(data))
+		git("add", "--", file)
+	}
+	cfg, err := LoadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	commands := map[string]int{}
+	repo.trace = func(_ []byte, args []string) { commands[args[0]]++ }
+	history := newHistoryChecker(repo, cfg, false, Exceptions{}, sopsDecryptionOrder)
+	var stderr strings.Builder
+
+	checkFiles(cfg, files, false, history, &stderr)
+
+	assert.Equal(t, 1, commands["log"])
+	assert.LessOrEqual(t, commands["cat-file"], 1+len(files))
+	for _, file := range files {
+		assert.Contains(t, stderr.String(), "warning: "+file+" was in plaintext")
+	}
+}

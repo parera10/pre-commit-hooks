@@ -327,6 +327,43 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, []stagedDeletion{{Path: "a.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:a.yaml")}}, deletions)
 	})
 
+	t.Run("paths_versions_match_one_walk_per_path", func(t *testing.T) {
+		git := gitRepoIn(t)
+		commitPlain(t, git, "a.yaml", "a: 1\n")
+		commitPlain(t, git, "b c.yaml", "b: 1\n")
+		git("checkout", "-q", "-b", "feat")
+		commitPlain(t, git, "a.yaml", "a: feat\n")
+		commitPlain(t, git, "b c.yaml", "b: feat\n")
+		git("checkout", "-q", "main")
+		commitPlain(t, git, "a.yaml", "a: main\n")
+		cmd := exec.Command("git", "merge", "-q", "feat", "-m", "merge")
+		require.Error(t, cmd.Run(), "the merge must conflict")
+		writeFile(t, "a.yaml", "a: resolved\n")
+		git("add", "a.yaml", "b c.yaml")
+		git("commit", "-q", "--no-edit")
+		commitPlain(t, git, "other.yaml", "o: 1\n")
+		paths := []string{"a.yaml", "./b c.yaml", "other.yaml", "missing.yaml"}
+		repo, err := openGitRepo()
+		require.NoError(t, err)
+		var logs int
+		repo.trace = func(_ []byte, args []string) {
+			if args[0] == "log" {
+				logs++
+			}
+		}
+
+		batched, err := repo.pathsVersions(paths)
+
+		require.NoError(t, err)
+		assert.Equal(t, 1, logs)
+		for _, path := range paths {
+			single, err := repo.pathVersions(path)
+			require.NoError(t, err)
+			assert.Equal(t, single, batched[path], path)
+		}
+		assert.Len(t, batched["a.yaml"], 4)
+	})
+
 	t.Run("staged_deletions_skip_moved_files", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, "a.yaml", "v1")

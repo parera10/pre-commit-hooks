@@ -171,6 +171,12 @@ func checkFiles(cfg *Config, files []string, requireAll bool, history *historyCh
 	configName := filepath.Base(cfg.Path)
 	code := exitOK
 
+	if history != nil {
+		if err := history.prefetch(files); err != nil {
+			printError(stderr, configName, "--check-history", err)
+			return exitError
+		}
+	}
 	for _, file := range files {
 		violations, err := CheckFile(cfg, file, requireAll)
 		var warnings []Warning
@@ -179,24 +185,8 @@ func checkFiles(cfg *Config, files []string, requireAll bool, history *historyCh
 			leaked, warnings, err = history.Check(file)
 			violations = append(violations, leaked...)
 		}
-		var configErr *ConfigError
-		switch {
-		case errors.As(err, &configErr):
-			fmt.Fprintf(stderr, "sops-keeper: %s: %v\n", configName, err)
-			return exitError
-		case errors.Is(err, errCannotDecrypt):
-			fmt.Fprintf(stderr, "sops-keeper: %s: cannot decrypt it to compare with its plaintext history "+
-				"(are its sops keys available?)\n", file)
-			return exitError
-		case errors.Is(err, errMissingObjects):
-			fmt.Fprintln(stderr, "sops-keeper: --check-history needs the full git history "+
-				"(objects are missing, a partial clone?): fetch them, or drop the flag")
-			return exitError
-		case errors.Is(err, errGit):
-			fmt.Fprintf(stderr, "sops-keeper: %v\n", errHistoryGit)
-			return exitError
-		case err != nil:
-			fmt.Fprintf(stderr, "sops-keeper: %s\n", describeError(file, err))
+		if err != nil {
+			printError(stderr, configName, file, err)
 			return exitError
 		}
 
@@ -209,6 +199,25 @@ func checkFiles(cfg *Config, files []string, requireAll bool, history *historyCh
 		}
 	}
 	return code
+}
+
+// printError prints the error that stops the run while checking file.
+func printError(stderr io.Writer, configName, file string, err error) {
+	var configErr *ConfigError
+	switch {
+	case errors.As(err, &configErr):
+		fmt.Fprintf(stderr, "sops-keeper: %s: %v\n", configName, err)
+	case errors.Is(err, errCannotDecrypt):
+		fmt.Fprintf(stderr, "sops-keeper: %s: cannot decrypt it to compare with its plaintext history "+
+			"(are its sops keys available?)\n", file)
+	case errors.Is(err, errMissingObjects):
+		fmt.Fprintln(stderr, "sops-keeper: --check-history needs the full git history "+
+			"(objects are missing, a partial clone?): fetch them, or drop the flag")
+	case errors.Is(err, errGit):
+		fmt.Fprintf(stderr, "sops-keeper: %v\n", errHistoryGit)
+	default:
+		fmt.Fprintf(stderr, "sops-keeper: %s\n", describeError(file, err))
+	}
 }
 
 // describeError returns the text printed for an error of file. Only errors

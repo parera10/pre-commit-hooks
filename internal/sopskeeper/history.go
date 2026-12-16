@@ -26,6 +26,8 @@ type historyChecker struct {
 	ex         Exceptions
 	// decryptionOrder is the order of key types to decrypt with.
 	decryptionOrder []string
+	// versions holds the plaintext versions of each path read so far.
+	versions map[string][]plainVersion
 
 	// deleted holds the staged deletions, read by the first Check.
 	deleted     []*deletedCandidate
@@ -46,12 +48,6 @@ type deletedCandidate struct {
 	// head is the HEAD version, once headRead is set.
 	head     []byte
 	headRead bool
-
-	// versions are the plaintext versions in every ref, once versionsRead is
-	// set. They have no Format: they are parsed in the format of the file
-	// they are compared with.
-	versions     []plainVersion
-	versionsRead bool
 }
 
 func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions, decryptionOrder []string) *historyChecker {
@@ -165,27 +161,88 @@ func (h *historyChecker) plaintextAtHead(file string) (bool, error) {
 }
 
 // plainVersions returns the plaintext versions of path in every ref, newest
-// first, without a Format.
+// first, without a Format: they are parsed in the format of the file they are
+// compared with. Each path is read once per checker; the caller gets its own
+// copy of the list, which it may change.
 func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
-	blobs, err := h.repo.pathVersions(path)
-	if err != nil {
-		return nil, err
+	if _, ok := h.versions[path]; !ok {
+		if err := h.readVersions([]string{path}); err != nil {
+			return nil, err
+		}
 	}
-	hashes := make([]string, len(blobs))
-	for i, b := range blobs {
-		hashes[i] = b.Blob
+	return slices.Clone(h.versions[path]), nil
+}
+
+// prefetch reads, with one git log and one cat-file, the plaintext versions of
+// the files Check will compare (those with a rule that the exceptions do not
+// cover whole) and of the staged deletions that may count for them (see
+// deletedVersions). pre-commit passes every staged file to one process
+// (require_serial), so the history is walked once per commit, not once per
+// file.
+func (h *historyChecker) prefetch(files []string) error {
+	var checked []string
+	for _, file := range files {
+		rule, err := ruleOf(h.cfg, file)
+		if err != nil {
+			return err
+		}
+		if rule != nil && !h.ex.AllowsFile(file) {
+			checked = append(checked, file)
+		}
+	}
+	if len(checked) == 0 {
+		return nil
+	}
+	deleted, err := h.deletedCandidates()
+	if err != nil {
+		return err
+	}
+	paths := checked
+	for _, c := range deleted {
+		renamed := slices.ContainsFunc(checked, func(file string) bool { return isRename(c.Path, file) })
+		if c.required || renamed {
+			paths = append(paths, c.Path)
+		}
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool {
+		_, read := h.versions[path]
+		return read
+	})
+	if len(paths) == 0 {
+		return nil
+	}
+	return h.readVersions(paths)
+}
+
+// readVersions reads the plaintext versions of paths together into versions.
+func (h *historyChecker) readVersions(paths []string) error {
+	blobs, err := h.repo.pathsVersions(paths)
+	if err != nil {
+		return err
+	}
+	var hashes []string
+	for _, path := range paths {
+		for _, b := range blobs[path] {
+			hashes = append(hashes, b.Blob)
+		}
 	}
 	contents, err := h.repo.readBlobs(hashes)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var versions []plainVersion
-	for _, b := range blobs {
-		if data := contents[b.Blob]; isPlaintext(path, data) {
-			versions = append(versions, plainVersion{Path: path, Commit: shortCommit(b.Commit), Data: data})
+	if h.versions == nil {
+		h.versions = make(map[string][]plainVersion, len(paths))
+	}
+	for _, path := range paths {
+		versions := []plainVersion{}
+		for _, b := range blobs[path] {
+			if data := contents[b.Blob]; isPlaintext(path, data) {
+				versions = append(versions, plainVersion{Path: path, Commit: shortCommit(b.Commit), Data: data})
+			}
 		}
+		h.versions[path] = versions
 	}
-	return versions, nil
+	return nil
 }
 
 // deletedVersions returns the plaintext versions of the staged deletions that
@@ -219,14 +276,11 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 		if !counts {
 			continue
 		}
-		if !c.versionsRead {
-			c.versions, err = h.plainVersions(c.Path)
-			if err != nil {
-				return nil, err
-			}
-			c.versionsRead = true
+		v, err := h.plainVersions(c.Path)
+		if err != nil {
+			return nil, err
 		}
-		versions = append(versions, c.versions...)
+		versions = append(versions, v...)
 	}
 	return versions, nil
 }

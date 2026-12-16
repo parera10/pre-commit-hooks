@@ -294,6 +294,10 @@ default age before PGP: in a file with both an age and a PGP key, set
 is available. A repeated key type in it makes the hook exit with code 2.
 Remote key services (`sops decrypt --keyservice`) are not supported.
 
+The hook runs as a single process (`require_serial`), so two runs never ask
+for a PIN or a touch at the same time, and the history of every staged file
+is read with one `git log`.
+
 ### Output
 
 Messages go to stderr, grouped by file. A comment is named by the key path
