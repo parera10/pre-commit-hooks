@@ -32,9 +32,6 @@ func runIn(t *testing.T, configYAML string, files map[string][]byte, getenv func
 
 	dir := t.TempDir()
 	t.Chdir(dir)
-	t.Cleanup(func(old string) func() { return func() { auditConfigPath = old } }(auditConfigPath))
-	auditConfigPath = filepath.Join(dir, "no-audit.yaml")
-
 	if configYAML != "" {
 		require.NoError(t, os.WriteFile(".sops.yaml", []byte(configYAML), 0o600))
 	}
@@ -42,13 +39,7 @@ func runIn(t *testing.T, configYAML string, files map[string][]byte, getenv func
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content, 0o600))
 	}
-	if getenv == nil {
-		getenv = func(string) string { return "" }
-	}
-
-	var stderr bytes.Buffer
-	code := Run(args, &stderr, getenv)
-	return code, stderr.String()
+	return runHere(t, getenv, args...)
 }
 
 func TestRun(t *testing.T) {
@@ -73,7 +64,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("clean_encrypted", func(t *testing.T) {
 		files := map[string][]byte{
-			"secrets/db.yaml": encryptFixture(t, formats.Yaml, []byte("token: a\n"), Options{}),
+			"secrets/db.yaml": encryptFixture(t, formats.Yaml, []byte("token: a\n"), encryptionOptions{}),
 		}
 		code, stderr := runIn(t, runSecretsRule, files, nil, "secrets/db.yaml")
 		assert.Equal(t, 0, code)
@@ -81,7 +72,7 @@ func TestRun(t *testing.T) {
 	})
 
 	t.Run("hand_edited_does_not_print_value", func(t *testing.T) {
-		data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), Options{})
+		data := encryptFixture(t, formats.Yaml, []byte("token: a\nuser: b\n"), encryptionOptions{})
 		files := map[string][]byte{"secrets/db.yaml": replaceNthEncrypted(t, data, 0, "plain-value")}
 		code, stderr := runIn(t, runSecretsRule, files, nil, "secrets/db.yaml")
 		assert.Equal(t, 1, code)
@@ -102,8 +93,8 @@ func TestRun(t *testing.T) {
 		// key, so a line written with the wrong separator, or an indented
 		// comment, becomes a key that holds the secret.
 		const leaked = "c2VjcmV0LXRva2VuLTEyMzQ1Ng"
-		clean := encryptFixture(t, formats.Dotenv, []byte("DB_HOST=db.internal\nDB_TOKEN=a\n"), Options{})
-		cleanINI := encryptFixture(t, formats.Ini, []byte("[main]\nDB_HOST = db.internal\n"), Options{})
+		clean := encryptFixture(t, formats.Dotenv, []byte("DB_HOST=db.internal\nDB_TOKEN=a\n"), encryptionOptions{})
+		cleanINI := encryptFixture(t, formats.Ini, []byte("[main]\nDB_HOST = db.internal\n"), encryptionOptions{})
 
 		tests := []struct {
 			name     string
@@ -264,7 +255,7 @@ func TestRun(t *testing.T) {
 
 	t.Run("unwalkable_encrypted_does_not_print_value", func(t *testing.T) {
 		// sops formats a non-string key with %s in its walk error.
-		data := encryptFixture(t, formats.Yaml, []byte("token: a\n---\nother: b\n"), Options{})
+		data := encryptFixture(t, formats.Yaml, []byte("token: a\n---\nother: b\n"), encryptionOptions{})
 		data = regexp.MustCompile(`(?m)^other: .*$`).ReplaceAll(data, []byte("? {apikey: S3CRETLEAK}\n: x"))
 		files := map[string][]byte{"secrets/db.yaml": data}
 
@@ -310,7 +301,8 @@ func TestRun(t *testing.T) {
 		require.NoError(t, os.WriteFile(audit, []byte("x: y\n"), 0o600))
 
 		t.Chdir(dir)
-		t.Cleanup(func(old string) func() { return func() { auditConfigPath = old } }(auditConfigPath))
+		old := auditConfigPath
+		t.Cleanup(func() { auditConfigPath = old })
 		auditConfigPath = audit
 
 		var stderr bytes.Buffer
@@ -423,14 +415,17 @@ func TestDescribeError(t *testing.T) {
 
 // runHere runs the command in the current directory, which the test has
 // already prepared, and returns the exit code and what it wrote.
-func runHere(t *testing.T, args ...string) (int, string) {
+func runHere(t *testing.T, getenv func(string) string, args ...string) (int, string) {
 	t.Helper()
 	old := auditConfigPath
 	t.Cleanup(func() { auditConfigPath = old })
 	auditConfigPath = filepath.Join(t.TempDir(), "no-audit.yaml")
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
 
 	var stderr bytes.Buffer
-	code := Run(args, &stderr, func(string) string { return "" })
+	code := Run(args, &stderr, getenv)
 	return code, stderr.String()
 }
 
@@ -442,6 +437,18 @@ func TestRunCheckHistory(t *testing.T) {
 		code, stderr := runIn(t, runSecretsRule, map[string][]byte{"a.yaml": []byte("token: x\n")}, nil, "a.yaml")
 		assert.Equal(t, 0, code)
 		assert.Empty(t, stderr)
+	})
+
+	t.Run("duplicate_decryption_order", func(t *testing.T) {
+		getenv := func(name string) string {
+			if name == "SOPS_DECRYPTION_ORDER" {
+				return "age,age"
+			}
+			return ""
+		}
+		code, stderr := runIn(t, runSecretsRule, nil, getenv, "--check-history", "a.yaml")
+		assert.Equal(t, 2, code)
+		assert.Equal(t, header+"SOPS_DECRYPTION_ORDER: duplicate decryption key type \"age\"\n", stderr)
 	})
 
 	t.Run("not_a_repository", func(t *testing.T) {
@@ -460,9 +467,9 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", "creation_rules:\n  - path_regex: '^secrets/'\n    encrypted_regex: '^token$'\n")
 		commit := commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{EncryptedRegex: "^token$"})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{EncryptedRegex: "^token$"})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 1, code)
 		assert.Equal(t, file+": value at token is the same as in a plaintext version in git history (commit "+commit+")\n"+
@@ -474,9 +481,9 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
 		commit := commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
+		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, encryptionOptions{})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 0, code)
 		assert.Equal(t, header+"warning: "+file+" was in plaintext in git history (commit "+commit+").\n"+
@@ -488,10 +495,10 @@ func TestRunCheckHistory(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
 		commitPlain(t, git, file, plainSecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 		useSopsKey(t, "")
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+file+": cannot decrypt it to compare with its plaintext history (are its sops keys available?)\n", stderr)
@@ -508,7 +515,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git("clone", "-q", "--depth", "1", "file://"+src, clone)
 		t.Chdir(clone)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"--check-history needs the full git history (this clone is shallow): "+
@@ -523,9 +530,9 @@ func TestRunCheckHistory(t *testing.T) {
 		git("rm", "-q", "--", "secrets/old.yaml")
 		// A loose object, as a partial clone lacks it.
 		require.NoError(t, os.Remove(filepath.Join(".git", "objects", blob[:2], blob[2:])))
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"--check-history needs the full git history "+
@@ -536,13 +543,13 @@ func TestRunCheckHistory(t *testing.T) {
 	t.Run("git_failure", func(t *testing.T) {
 		git := gitRepoIn(t)
 		writeFile(t, ".sops.yaml", onlySecrets)
-		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 		// The repository opens, but no index can be read.
 		index := filepath.Join(t.TempDir(), "index")
 		require.NoError(t, os.WriteFile(index, []byte("not an index"), 0o600))
 		t.Setenv("GIT_INDEX_FILE", index)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"git failed while reading history\n", stderr)
@@ -554,7 +561,7 @@ func TestRunCheckHistory(t *testing.T) {
 		writeFile(t, exceptionsFile, "history: [\n")
 		commitPlain(t, git, file, plainSecrets)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Contains(t, stderr, header+exceptionsFile+": ")

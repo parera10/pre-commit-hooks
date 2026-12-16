@@ -23,6 +23,10 @@ const maxPrintableKey = 64
 // minTokenLength is the shortest key looksLikeToken takes for a token.
 const minTokenLength = 16
 
+// aesKeySize is the size of the data key sops' AES-256 cipher takes. The spy
+// never encrypts with it, but Tree.Encrypt passes it on.
+const aesKeySize = 32
+
 // encryptedValue is the regex sops' AES cipher decrypts (encre in aes/cipher.go
 // of sops v3.13.3): a hand-typed ENC[AES256_GCM,...] without it is plaintext.
 var encryptedValue = regexp.MustCompile(`^ENC\[AES256_GCM,data:(.+),iv:(.+),tag:(.+),type:(.+)\]`)
@@ -36,33 +40,33 @@ var printableKeyChars = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
 // errSpyDecrypt is returned if sops ever asks the spy to decrypt.
 var errSpyDecrypt = errors.New("sopskeeper: the spy cipher cannot decrypt")
 
-// Finding is a value or comment that sops would encrypt but is not encrypted
-// (or, in Everything mode, simply would be encrypted). It never carries the
+// finding is a value or comment that sops would encrypt but is not encrypted
+// (or, in spyEverything mode, simply would be encrypted). It never carries the
 // content, only where it is.
-type Finding struct {
+type finding struct {
 	// Path is the key path joined with ":" and without a trailing ":"; a key
 	// that may not be a plain name is replaced by unprintableKey.
 	Path    string
 	Comment bool
 }
 
-// SpyMode selects what the spy records.
-type SpyMode int
+// spyMode selects what the spy records.
+type spyMode int
 
 const (
-	// OnlyPlaintext records what sops would encrypt but is not an ENC[AES256_GCM, value.
-	OnlyPlaintext SpyMode = iota
-	// Everything records every value and comment sops would encrypt.
-	Everything
+	// spyOnlyPlaintext records what sops would encrypt but is not an ENC[AES256_GCM, value.
+	spyOnlyPlaintext spyMode = iota
+	// spyEverything records every value and comment sops would encrypt.
+	spyEverything
 )
 
 // spyCipher is a sops.Cipher that records what it is asked to encrypt.
 type spyCipher struct {
-	mode SpyMode
+	mode spyMode
 	// paths maps the key paths sops passes, joined and without the trailing
 	// ":", to the paths that can be printed.
 	paths    map[string]string
-	findings []Finding
+	findings []finding
 }
 
 // Encrypt records the request and returns a string, as sops casts the result
@@ -82,12 +86,12 @@ func (s *spyCipher) Encrypt(plaintext any, _ []byte, additionalData string) (str
 		return "", nil
 	}
 	alreadyEncrypted := isString && encryptedValue.MatchString(text)
-	if s.mode == Everything || !alreadyEncrypted {
+	if s.mode == spyEverything || !alreadyEncrypted {
 		path, known := s.paths[strings.TrimSuffix(additionalData, ":")]
 		if !known {
 			path = unprintableKey
 		}
-		s.findings = append(s.findings, Finding{Path: path, Comment: comment})
+		s.findings = append(s.findings, finding{Path: path, Comment: comment})
 	}
 
 	if isString {
@@ -101,7 +105,7 @@ func (s *spyCipher) Decrypt(string, []byte, string) (any, error) {
 	return nil, errSpyDecrypt
 }
 
-// PlaintextFindings runs sops' own Tree.Encrypt with a spy cipher and returns
+// plaintextFindings runs sops' own Tree.Encrypt with a spy cipher and returns
 // where the values and comments sops would encrypt are, according to mode.
 // Going through Tree.Encrypt reuses sops' selection rules without copying them.
 //
@@ -110,16 +114,13 @@ func (s *spyCipher) Decrypt(string, []byte, string) (any, error) {
 //
 // It consumes branches: Tree.Encrypt replaces the values in the tree with what
 // the cipher returns, so the caller must pass a fresh load on every call.
-func PlaintextFindings(branches sops.TreeBranches, opts Options, mode SpyMode, format formats.Format) ([]Finding, error) {
+func plaintextFindings(branches sops.TreeBranches, opts encryptionOptions, mode spyMode, format formats.Format) ([]finding, error) {
 	tree := sops.Tree{Branches: branches}
 	opts.ApplyTo(&tree.Metadata)
 
 	spy := &spyCipher{mode: mode, paths: printablePaths(branches, format)}
-	if _, err := tree.Encrypt(make([]byte, 32), spy); err != nil {
+	if _, err := tree.Encrypt(make([]byte, aesKeySize), spy); err != nil {
 		return nil, err
-	}
-	if spy.findings == nil {
-		return []Finding{}, nil
 	}
 	return spy.findings, nil
 }

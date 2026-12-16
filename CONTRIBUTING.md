@@ -26,9 +26,8 @@ You need:
 - Go, at the version in `go.mod`.
 - [golangci-lint](https://golangci-lint.run) v2 (the config is
   `.golangci.yaml`).
-- [pre-commit](https://pre-commit.com), for the end-to-end test.
-- Optionally `age-keygen`: the end-to-end test uses a throwaway age key when
-  it is installed and a fixed public key otherwise.
+- [pre-commit](https://pre-commit.com) 4.4.0 or later, for the end-to-end
+  test (its local hook uses `language: unsupported`).
 
 ## Checking a change
 
@@ -56,9 +55,12 @@ These are tested; a change that breaks one will not be merged.
 - **No key material in the repository.** Encrypted fixtures are built in the
   test with a throwaway age identity (`encryptFixture` in
   `internal/sopskeeper/sopstest_test.go`).
-- **Match sops.** Rule selection, format detection and what gets encrypted
-  come from sops itself, used as a library. When the hook and sops can
-  disagree, add a test that compares them (as `TestRuleFor_matchesSops` does).
+- **Match sops.** The file stores and what gets encrypted come from sops
+  itself, used as a library. Rule selection is a copy of sops' unexported
+  `parseCreationRuleForFile` at the version in `go.mod`, and format detection
+  also probes the formats sops would not try: a sops bump must be checked
+  against both. When the hook and sops can disagree, add a test that compares
+  them (as `TestSopsConfig_RuleFor_matchesSops` does).
 - **Messages are documented where they are quoted.** A change to a message
   updates the README's output section and `scripts/e2e-try-repo.sh` in the same commit.
 - **Behaviour changes are documented.** A new case, flag or exit code goes in
@@ -90,7 +92,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org):
 fix(sops-keeper): never print a key that may hold a secret
 ```
 
-- Types: `feat`, `fix`, `test`, `docs`, `ci`, `build`, `refactor`.
+- Types: `feat`, `fix`, `perf`, `test`, `docs`, `ci`, `build`, `refactor`.
 - The scope is the hook name; leave it out for changes that are not about
   one hook (`ci: bump actions to their current majors`).
 - The first line is imperative, lower case, without a final period, and at

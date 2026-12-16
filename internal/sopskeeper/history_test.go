@@ -32,7 +32,7 @@ func commitPlain(t *testing.T, git func(...string), path, content string) string
 
 // stageEncrypted encrypts plain with a new key, stages it at path and makes
 // that key the only one sops finds.
-func stageEncrypted(t *testing.T, git func(...string), path, plain string, format formats.Format, opts Options) {
+func stageEncrypted(t *testing.T, git func(...string), path, plain string, format formats.Format, opts encryptionOptions) {
 	t.Helper()
 	data, identity := encryptFixtureKey(t, format, []byte(plain), opts)
 	useSopsKey(t, identity)
@@ -43,28 +43,28 @@ func stageEncrypted(t *testing.T, git func(...string), path, plain string, forma
 // checkHistory runs the history check on file with the .sops.yaml and
 // .sops-keeper.yaml of the working directory. The repository is opened here,
 // after every t.Setenv of the test.
-func checkHistory(t *testing.T, file string) ([]Violation, []Warning, error) {
+func checkHistory(t *testing.T, file string) ([]violation, []warning, error) {
 	t.Helper()
-	cfg, err := LoadConfig(".sops.yaml")
+	cfg, err := loadConfig(".sops.yaml")
 	require.NoError(t, err)
-	ex, err := LoadExceptions(exceptionsFile)
+	ex, err := loadExceptions(exceptionsFile)
 	require.NoError(t, err)
 	repo, err := openGitRepo()
 	require.NoError(t, err)
-	return newHistoryChecker(repo, cfg, false, ex).Check(file)
+	return newHistoryChecker(repo, cfg, historyOptions{exceptions: ex, decryptionOrder: sopsDecryptionOrder}).Check(file)
 }
 
 // historyStep is one check: the file and what it must report.
 type historyStep struct {
 	file       string
-	violations []Violation
-	warnings   []Warning
+	violations []violation
+	warnings   []warning
 	err        error
 }
 
 func TestHistoryChecker(t *testing.T) {
 	const file = "secrets/app.yaml"
-	partial := Options{EncryptedRegex: "^token$"}
+	partial := encryptionOptions{EncryptedRegex: "^token$"}
 
 	tests := []struct {
 		name       string
@@ -79,9 +79,9 @@ func TestHistoryChecker(t *testing.T) {
 		{
 			name: "no_plaintext_version_needs_no_key",
 			setup: func(t *testing.T, git func(...string)) historyStep {
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 				git("commit", "-q", "-m", "encrypted")
-				stageEncrypted(t, git, file, "token: n3w\n", formats.Yaml, Options{})
+				stageEncrypted(t, git, file, "token: n3w\n", formats.Yaml, encryptionOptions{})
 				useSopsKey(t, "")
 				return historyStep{file: file}
 			},
@@ -89,7 +89,7 @@ func TestHistoryChecker(t *testing.T) {
 		{
 			name: "first_commit",
 			setup: func(t *testing.T, git func(...string)) historyStep {
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 				useSopsKey(t, "")
 				return historyStep{file: file}
 			},
@@ -98,9 +98,9 @@ func TestHistoryChecker(t *testing.T) {
 			name: "whole_identical",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -109,9 +109,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				git("config", "log.showRoot", "false")
 				commit := commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -119,12 +119,12 @@ func TestHistoryChecker(t *testing.T) {
 			name: "whole_changed_warns_on_transition",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
-				return historyStep{file: file, warnings: []Warning{{File: file, Commit: commit}}}
+				stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, encryptionOptions{})
+				return historyStep{file: file, warnings: []warning{{File: file, Commit: commit}}}
 			},
 			then: func(t *testing.T, git func(...string)) historyStep {
 				git("commit", "-q", "-m", "encrypted")
-				stageEncrypted(t, git, file, "token: n3wer\nuser: app\n", formats.Yaml, Options{})
+				stageEncrypted(t, git, file, "token: n3wer\nuser: app\n", formats.Yaml, encryptionOptions{})
 				return historyStep{file: file}
 			},
 		},
@@ -135,9 +135,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				const key = "{\"private_key\": \"-----BEGIN KEY-----x\"}\n"
 				commit := commitPlain(t, git, "secrets/sa.json", key)
-				stageEncrypted(t, git, "secrets/sa.json", key, formats.Binary, Options{})
-				return historyStep{file: "secrets/sa.json", violations: []Violation{
-					{File: "secrets/sa.json", Kind: LeakedContent, Rule: 1, Commit: commit},
+				stageEncrypted(t, git, "secrets/sa.json", key, formats.Binary, encryptionOptions{})
+				return historyStep{file: "secrets/sa.json", violations: []violation{
+					{File: "secrets/sa.json", Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -146,8 +146,8 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)
 				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, partial)
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit},
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit},
 				}}
 			},
 		},
@@ -164,8 +164,8 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, "old_token: s3cret\n")
 				stageEncrypted(t, git, file, "token: s3cret\n", formats.Yaml, partial)
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit},
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit},
 				}}
 			},
 		},
@@ -174,10 +174,10 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, "token: s3cret\n")
 				stageEncrypted(t, git, file, "token: s3cret\napi_token: s3cret\n", formats.Yaml,
-					Options{EncryptedRegex: "token$"})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit},
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "api_token"}, Commit: commit},
+					encryptionOptions{EncryptedRegex: "token$"})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit},
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "api_token"}, Commit: commit},
 				}}
 			},
 		},
@@ -186,9 +186,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				const list = "tokens:\n  - s3cret\n  - 0th3r\n"
 				commit := commitPlain(t, git, file, list)
-				stageEncrypted(t, git, file, list, formats.Yaml, Options{EncryptedRegex: "^tokens$"})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "tokens"}, Commit: commit},
+				stageEncrypted(t, git, file, list, formats.Yaml, encryptionOptions{EncryptedRegex: "^tokens$"})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "tokens"}, Commit: commit},
 				}}
 			},
 		},
@@ -199,9 +199,9 @@ func TestHistoryChecker(t *testing.T) {
 				git("checkout", "-q", "-b", "other")
 				commit := commitPlain(t, git, file, plainSecrets)
 				git("checkout", "-q", "main")
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -210,9 +210,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, "secrets/app.yaml", plainSecrets)
 				git("rm", "-q", "--", "secrets/app.yaml")
-				stageEncrypted(t, git, "secrets/app.enc.yaml", plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: "secrets/app.enc.yaml", violations: []Violation{
-					{File: "secrets/app.enc.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/app.yaml"},
+				stageEncrypted(t, git, "secrets/app.enc.yaml", plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: "secrets/app.enc.yaml", violations: []violation{
+					{File: "secrets/app.enc.yaml", Kind: kindLeakedContent, Rule: 1, Commit: commit, Source: "secrets/app.yaml"},
 				}}
 			},
 		},
@@ -221,9 +221,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, "secrets/old app.yaml", plainSecrets)
 				git("rm", "-q", "--", "secrets/old app.yaml")
-				stageEncrypted(t, git, "secrets/app.enc.yaml", plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: "secrets/app.enc.yaml", violations: []Violation{
-					{File: "secrets/app.enc.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/old app.yaml"},
+				stageEncrypted(t, git, "secrets/app.enc.yaml", plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: "secrets/app.enc.yaml", violations: []violation{
+					{File: "secrets/app.enc.yaml", Kind: kindLeakedContent, Rule: 1, Commit: commit, Source: "secrets/old app.yaml"},
 				}}
 			},
 		},
@@ -237,9 +237,9 @@ func TestHistoryChecker(t *testing.T) {
 				addGitlink(git, "secrets/lib")
 				commit := commitPlain(t, git, file, plainSecrets)
 				git("rm", "-q", "--cached", "vendor/lib", "secrets/lib")
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -251,7 +251,7 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, "README.md", "s3cret")
 				git("rm", "-q", "--", "README.md")
-				stageEncrypted(t, git, "secrets/app.bin", "s3cret", formats.Binary, Options{})
+				stageEncrypted(t, git, "secrets/app.bin", "s3cret", formats.Binary, encryptionOptions{})
 				return historyStep{file: "secrets/app.bin"}
 			},
 		},
@@ -264,8 +264,8 @@ func TestHistoryChecker(t *testing.T) {
 				commit := commitPlain(t, git, "k8s/db.yaml", plainSecrets)
 				git("rm", "-q", "--", "k8s/db.yaml")
 				stageEncrypted(t, git, "k8s/db.enc.yaml", plainSecrets, formats.Yaml, partial)
-				return historyStep{file: "k8s/db.enc.yaml", violations: []Violation{
-					{File: "k8s/db.enc.yaml", Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit, Source: "k8s/db.yaml"},
+				return historyStep{file: "k8s/db.enc.yaml", violations: []violation{
+					{File: "k8s/db.enc.yaml", Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit, Source: "k8s/db.yaml"},
 				}}
 			},
 		},
@@ -276,9 +276,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, "secrets/kubeconfig", plainSecrets)
 				git("rm", "-q", "--", "secrets/kubeconfig")
-				stageEncrypted(t, git, "secrets/kubeconfig.yaml", plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: "secrets/kubeconfig.yaml", violations: []Violation{
-					{File: "secrets/kubeconfig.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
+				stageEncrypted(t, git, "secrets/kubeconfig.yaml", plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: "secrets/kubeconfig.yaml", violations: []violation{
+					{File: "secrets/kubeconfig.yaml", Kind: kindLeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
 				}}
 			},
 		},
@@ -289,9 +289,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, ".env.prod", "TOKEN=s3cret\n")
 				git("rm", "-q", "--", ".env.prod")
-				stageEncrypted(t, git, "prod.env", "TOKEN=s3cret\n", formats.Dotenv, Options{})
-				return historyStep{file: "prod.env", violations: []Violation{
-					{File: "prod.env", Kind: LeakedContent, Rule: 1, Commit: commit, Source: ".env.prod"},
+				stageEncrypted(t, git, "prod.env", "TOKEN=s3cret\n", formats.Dotenv, encryptionOptions{})
+				return historyStep{file: "prod.env", violations: []violation{
+					{File: "prod.env", Kind: kindLeakedContent, Rule: 1, Commit: commit, Source: ".env.prod"},
 				}}
 			},
 		},
@@ -306,8 +306,8 @@ func TestHistoryChecker(t *testing.T) {
 				git("commit", "-q", "-m", "encrypted")
 				git("rm", "-q", "--", "db.yaml")
 				stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, partial)
-				return historyStep{file: "db.enc.yaml", violations: []Violation{
-					{File: "db.enc.yaml", Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit, Source: "db.yaml"},
+				return historyStep{file: "db.enc.yaml", violations: []violation{
+					{File: "db.enc.yaml", Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit, Source: "db.yaml"},
 				}}
 			},
 		},
@@ -323,7 +323,7 @@ func TestHistoryChecker(t *testing.T) {
 				commitPlain(t, git, "cmd/old.go", "package main\n\nvar ssl = true\n")
 				git("rm", "-q", "-r", "--", "docs", "cmd")
 				stageEncrypted(t, git, "app.enc.yaml", "db_port: 5432\nssl: true\n", formats.Yaml,
-					Options{EncryptedRegex: "^(db_port|ssl)$"})
+					encryptionOptions{EncryptedRegex: "^(db_port|ssl)$"})
 				useSopsKey(t, "")
 				return historyStep{file: "app.enc.yaml"}
 			},
@@ -337,7 +337,7 @@ func TestHistoryChecker(t *testing.T) {
 				commitPlain(t, git, "billing/config.yaml", "db_user: app\ndb_port: 5432\n")
 				git("rm", "-q", "-r", "--", "billing")
 				stageEncrypted(t, git, "auth/config.enc.yaml", "db_user: app\ndb_port: 5432\n", formats.Yaml,
-					Options{EncryptedRegex: "^db_"})
+					encryptionOptions{EncryptedRegex: "^db_"})
 				useSopsKey(t, "")
 				return historyStep{file: "auth/config.enc.yaml"}
 			},
@@ -349,7 +349,7 @@ func TestHistoryChecker(t *testing.T) {
 			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				writeFile(t, "apps/a/values.yaml", "enabled: true\n")
-				writeFile(t, "apps/a/values.enc.yaml", string(encryptFixture(t, formats.Yaml, []byte("enabled: true\n"), Options{})))
+				writeFile(t, "apps/a/values.enc.yaml", string(encryptFixture(t, formats.Yaml, []byte("enabled: true\n"), encryptionOptions{})))
 				git("add", "--", "apps")
 				git("commit", "-q", "-m", "apps")
 				git("mv", "apps", "deploy")
@@ -363,7 +363,7 @@ func TestHistoryChecker(t *testing.T) {
 			name:       "plaintext_moved_aside_not_paired",
 			sopsConfig: "creation_rules:\n  - path_regex: '\\.enc\\.yaml$'\n    encrypted_regex: '^(enabled|pw)$'\n",
 			setup: func(t *testing.T, git func(...string)) historyStep {
-				opts := Options{EncryptedRegex: "^(enabled|pw)$"}
+				opts := encryptionOptions{EncryptedRegex: "^(enabled|pw)$"}
 				writeFile(t, "apps/a/values.yaml", "replicas: 2\nenabled: true\n")
 				writeFile(t, "apps/a/values.enc.yaml", string(encryptFixture(t, formats.Yaml, []byte("enabled: true\npw: 0ld\n"), opts)))
 				git("add", "--", "apps")
@@ -383,7 +383,7 @@ func TestHistoryChecker(t *testing.T) {
 				git("add", "--", "config.yaml")
 				git("commit", "-q", "-m", "link")
 				git("rm", "-q", "--", "config.yaml")
-				stageEncrypted(t, git, "config.enc.yaml", "env: prod\n", formats.Yaml, Options{EncryptedRegex: "^env$"})
+				stageEncrypted(t, git, "config.enc.yaml", "env: prod\n", formats.Yaml, encryptionOptions{EncryptedRegex: "^env$"})
 				useSopsKey(t, "")
 				return historyStep{file: "config.enc.yaml"}
 			},
@@ -395,9 +395,9 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, "secrets/kubeconfig", plainSecrets)
 				git("rm", "-q", "--", "secrets/kubeconfig")
-				stageEncrypted(t, git, "secrets/admin.yaml", plainSecrets, formats.Yaml, Options{})
-				return historyStep{file: "secrets/admin.yaml", violations: []Violation{
-					{File: "secrets/admin.yaml", Kind: LeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
+				stageEncrypted(t, git, "secrets/admin.yaml", plainSecrets, formats.Yaml, encryptionOptions{})
+				return historyStep{file: "secrets/admin.yaml", violations: []violation{
+					{File: "secrets/admin.yaml", Kind: kindLeakedContent, Rule: 1, Commit: commit, Source: "secrets/kubeconfig"},
 				}}
 			},
 		},
@@ -411,7 +411,7 @@ func TestHistoryChecker(t *testing.T) {
 				commitPlain(t, git, "config/docs/README", "Port: 5432\n")
 				git("rm", "-q", "--", "config/docs/README")
 				stageEncrypted(t, git, "config/app/settings.yaml", "db_port: 5432\n", formats.Yaml,
-					Options{EncryptedRegex: "^(db_port|password)$"})
+					encryptionOptions{EncryptedRegex: "^(db_port|password)$"})
 				useSopsKey(t, "")
 				return historyStep{file: "config/app/settings.yaml"}
 			},
@@ -423,10 +423,10 @@ func TestHistoryChecker(t *testing.T) {
 			name: "required_binary_deletion_not_paired_with_structured",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, "secrets/id_rsa", "-----BEGIN KEY-----\n3\n-----END KEY-----\n")
-				stageEncrypted(t, git, file, "replicas: 2\n", formats.Yaml, Options{EncryptedRegex: "^replicas$"})
+				stageEncrypted(t, git, file, "replicas: 2\n", formats.Yaml, encryptionOptions{EncryptedRegex: "^replicas$"})
 				git("commit", "-q", "-m", "encrypted")
 				git("rm", "-q", "--", "secrets/id_rsa")
-				stageEncrypted(t, git, file, "replicas: 3\n", formats.Yaml, Options{EncryptedRegex: "^replicas$"})
+				stageEncrypted(t, git, file, "replicas: 3\n", formats.Yaml, encryptionOptions{EncryptedRegex: "^replicas$"})
 				useSopsKey(t, "")
 				return historyStep{file: file}
 			},
@@ -438,7 +438,7 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, "secrets/app.yaml", plainSecrets)
 				git("rm", "-q", "--", "secrets/app.yaml")
-				stageEncrypted(t, git, "secrets/app.bin", plainSecrets, formats.Binary, Options{})
+				stageEncrypted(t, git, "secrets/app.bin", plainSecrets, formats.Binary, encryptionOptions{})
 				return historyStep{file: "secrets/app.bin"}
 			},
 		},
@@ -450,7 +450,7 @@ func TestHistoryChecker(t *testing.T) {
 			name: "encrypted_then_renamed_not_seen",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 				git("commit", "-q", "-m", "encrypted")
 				git("mv", "--", file, "secrets/app.enc.yaml")
 				return historyStep{file: "secrets/app.enc.yaml"}
@@ -460,12 +460,12 @@ func TestHistoryChecker(t *testing.T) {
 			name: "hand_edited_still_compared",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)
-				data, identity := encryptFixtureKey(t, formats.Yaml, []byte(plainSecrets), Options{})
+				data, identity := encryptFixtureKey(t, formats.Yaml, []byte(plainSecrets), encryptionOptions{})
 				useSopsKey(t, identity)
 				writeFile(t, file, string(replaceNthEncrypted(t, data, 1, "app")))
 				git("add", "--", file)
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedContent, Rule: 1, Commit: commit},
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedContent, Rule: 1, Commit: commit},
 				}}
 			},
 		},
@@ -483,11 +483,11 @@ func TestHistoryChecker(t *testing.T) {
 			exceptions: "history:\n  allow:\n    - file: secrets/app.yaml\n      reason: rotated at the source\n",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 				return historyStep{file: file}
 			},
 			then: func(t *testing.T, git func(...string)) historyStep {
-				stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, Options{})
+				stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, encryptionOptions{})
 				// Nothing to report: the file is not even decrypted.
 				useSopsKey(t, "")
 				return historyStep{file: file}
@@ -499,8 +499,8 @@ func TestHistoryChecker(t *testing.T) {
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commit := commitPlain(t, git, file, plainSecrets)
 				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, partial)
-				return historyStep{file: file, violations: []Violation{
-					{File: file, Kind: LeakedValue, Rule: 1, Finding: Finding{Path: "token"}, Commit: commit},
+				return historyStep{file: file, violations: []violation{
+					{File: file, Kind: kindLeakedValue, Rule: 1, Finding: finding{Path: "token"}, Commit: commit},
 				}}
 			},
 		},
@@ -508,7 +508,7 @@ func TestHistoryChecker(t *testing.T) {
 			name: "missing_key",
 			setup: func(t *testing.T, git func(...string)) historyStep {
 				commitPlain(t, git, file, plainSecrets)
-				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, Options{})
+				stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 				useSopsKey(t, "")
 				return historyStep{file: file, err: errCannotDecrypt}
 			},
@@ -557,7 +557,7 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 	for i := range 5 {
 		writeFile(t, fmt.Sprintf("docs/%d.md", i), "notes\n")
 		path := fmt.Sprintf("secrets/%d.yaml", i)
-		writeFile(t, path, string(encryptFixture(t, formats.Yaml, []byte("token: x\n"), Options{})))
+		writeFile(t, path, string(encryptFixture(t, formats.Yaml, []byte("token: x\n"), encryptionOptions{})))
 		ruled = append(ruled, path)
 	}
 	git("add", ".")
@@ -568,7 +568,7 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 	}
 	git("rm", "-q", "-r", "docs", "secrets")
 
-	cfg, err := LoadConfig(".sops.yaml")
+	cfg, err := loadConfig(".sops.yaml")
 	require.NoError(t, err)
 	repo, err := openGitRepo()
 	require.NoError(t, err)
@@ -581,7 +581,7 @@ func TestDeletedCandidatesBatchRead(t *testing.T) {
 		}
 	}
 
-	candidates, err := newHistoryChecker(repo, cfg, false, Exceptions{}).findDeletedCandidates()
+	candidates, err := newHistoryChecker(repo, cfg, historyOptions{decryptionOrder: sopsDecryptionOrder}).findDeletedCandidates()
 
 	require.NoError(t, err)
 	require.Len(t, candidates, 10)
@@ -613,9 +613,9 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 		unrelatedBlobs[i] = gitOutput(t, "rev-parse", "HEAD:"+path)
 	}
 	git("rm", "-q", "-r", "docs", "other", "db.yaml")
-	stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, Options{})
+	stageEncrypted(t, git, "db.enc.yaml", plainSecrets, formats.Yaml, encryptionOptions{})
 
-	cfg, err := LoadConfig(".sops.yaml")
+	cfg, err := loadConfig(".sops.yaml")
 	require.NoError(t, err)
 	repo, err := openGitRepo()
 	require.NoError(t, err)
@@ -630,7 +630,7 @@ func TestHistoryCheckerReadsOnlyRenames(t *testing.T) {
 		}
 	}
 
-	violations, _, err := newHistoryChecker(repo, cfg, false, Exceptions{}).Check("db.enc.yaml")
+	violations, _, err := newHistoryChecker(repo, cfg, historyOptions{decryptionOrder: sopsDecryptionOrder}).Check("db.enc.yaml")
 
 	require.NoError(t, err)
 	require.Len(t, violations, 1)
@@ -670,4 +670,73 @@ func TestIsRename(t *testing.T) {
 			assert.Equal(t, tt.same, same, "%q -> %q, %q -> %q", tt.from, renameKey(tt.from), tt.to, renameKey(tt.to))
 		})
 	}
+}
+
+// TestCheckFilesWalksHistoryOnce checks that the history of every checked
+// file and of the deletions that count for them is read with one git log,
+// however many files there are, and that each file still gets its own result.
+func TestCheckFilesWalksHistoryOnce(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", onlySecrets)
+	files := []string{"secrets/a.yaml", "secrets/b.yaml", "secrets/c.yaml"}
+	for _, file := range files {
+		commitPlain(t, git, file, "token: "+file+"\n")
+	}
+	// A migration commit: d.yaml is renamed to d.enc.yaml and encrypted.
+	commitPlain(t, git, "secrets/d.yaml", "token: d\n")
+	git("rm", "-q", "--", "secrets/d.yaml")
+	files = append(files, "secrets/d.enc.yaml")
+	data, identity := encryptFixtureKey(t, formats.Yaml, []byte("token: x\n"), encryptionOptions{})
+	useSopsKey(t, identity)
+	for _, file := range files {
+		writeFile(t, file, string(data))
+		git("add", "--", file)
+	}
+	cfg, err := loadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	commands := map[string]int{}
+	repo.trace = func(_ []byte, args []string) { commands[args[0]]++ }
+	history := newHistoryChecker(repo, cfg, historyOptions{decryptionOrder: sopsDecryptionOrder})
+	var stderr strings.Builder
+
+	checkFiles(cfg, cliArgs{checkHistory: true, files: files}, history, &stderr)
+
+	assert.Equal(t, 1, commands["log"])
+	// One cat-file reads the history of every path; the others read the HEAD
+	// versions of the staged deletions and, for the warning, of each file
+	// encrypted whole whose content changed.
+	assert.LessOrEqual(t, commands["cat-file"], 1+len(files))
+	for _, file := range files {
+		assert.Contains(t, stderr.String(), "warning: "+file+" was in plaintext")
+	}
+}
+
+// TestCheckFilesReadsNoHistoryForPlaintext checks that a staged file in
+// plaintext, which Check never compares, costs no history read: in a partial
+// clone a missing old blob of it must not stop the run.
+func TestCheckFilesReadsNoHistoryForPlaintext(t *testing.T) {
+	git := gitRepoIn(t)
+	writeFile(t, ".sops.yaml", secretsThenAll)
+	commitPlain(t, git, "README.md", "old\n")
+	commitPlain(t, git, "secrets/x.yaml", "token: old\n")
+	writeFile(t, "README.md", "new\n")
+	writeFile(t, "secrets/x.yaml", "token: new\n")
+	git("add", "README.md", "secrets/x.yaml")
+	cfg, err := loadConfig(".sops.yaml")
+	require.NoError(t, err)
+	repo, err := openGitRepo()
+	require.NoError(t, err)
+	commands := map[string]int{}
+	repo.trace = func(_ []byte, args []string) { commands[args[0]]++ }
+	history := newHistoryChecker(repo, cfg, historyOptions{decryptionOrder: sopsDecryptionOrder})
+	var stderr strings.Builder
+
+	code := checkFiles(cfg, cliArgs{checkHistory: true, files: []string{"README.md", "secrets/x.yaml"}}, history, &stderr)
+
+	assert.Equal(t, exitViolations, code)
+	assert.Equal(t, "secrets/x.yaml: file is not encrypted (rule 1 of .sops.yaml)\n", stderr.String())
+	assert.Zero(t, commands["log"])
+	assert.Zero(t, commands["cat-file"])
 }

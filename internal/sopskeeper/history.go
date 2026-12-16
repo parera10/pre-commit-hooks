@@ -11,19 +11,28 @@ import (
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 )
 
-// Warning is a file encrypted as a whole that differs from every plaintext
+// sopsNameParts are the parts of a file name that only say how sops reads or
+// marks it: they do not name the file.
+var sopsNameParts = []string{"yaml", "yml", "json", "env", "ini", "enc", "sops"}
+
+// shortCommitLength is the length of the commit hashes the hook prints, as
+// git log --oneline prints them.
+const shortCommitLength = 7
+
+// warning is a file encrypted as a whole that differs from every plaintext
 // version, in the commit where it stops being plaintext: a credential it held
 // may be unchanged. Commit and Source name the newest plaintext version;
 // Source is empty when it is File.
-type Warning struct{ File, Commit, Source string }
+type warning struct{ File, Commit, Source string }
 
 // historyChecker compares staged encrypted files with their plaintext
 // versions in git history.
 type historyChecker struct {
-	repo       *gitRepo
-	cfg        *Config
-	requireAll bool
-	ex         Exceptions
+	repo *gitRepo
+	cfg  *sopsConfig
+	historyOptions
+	// versions holds the plaintext versions of each path read so far.
+	versions map[string][]plainVersion
 
 	// deleted holds the staged deletions, read by the first Check.
 	deleted     []*deletedCandidate
@@ -31,50 +40,39 @@ type historyChecker struct {
 	deletedDone bool
 }
 
-// deletedCandidate is a file the index deletes. Its HEAD version and its
-// plaintext versions are read when a checked file first needs them.
-type deletedCandidate struct {
-	stagedDeletion
-	// structured is the kind of the path by its name.
-	structured bool
-	// required is set when the HEAD version is plaintext and the file's own
-	// rule requires encrypting it.
-	required bool
-
-	// head is the HEAD version, once headRead is set.
-	head     []byte
-	headRead bool
-
-	// versions are the plaintext versions in every ref, once versionsRead is
-	// set. They have no Format: they are parsed in the format of the file
-	// they are compared with.
-	versions     []plainVersion
-	versionsRead bool
+// historyOptions are the settings of a historyChecker.
+type historyOptions struct {
+	// requireAll is --require-all.
+	requireAll bool
+	// exceptions are the accepted matches of .sops-keeper.yaml.
+	exceptions historyExceptions
+	// decryptionOrder is the order of key types to decrypt with.
+	decryptionOrder []string
 }
 
-func newHistoryChecker(repo *gitRepo, cfg *Config, requireAll bool, ex Exceptions) *historyChecker {
-	return &historyChecker{repo: repo, cfg: cfg, requireAll: requireAll, ex: ex}
+func newHistoryChecker(repo *gitRepo, cfg *sopsConfig, opts historyOptions) *historyChecker {
+	return &historyChecker{repo: repo, cfg: cfg, historyOptions: opts}
 }
 
 // Check compares file with its plaintext versions: those of its own path in
 // every ref and those of the staged deletions that count for it (see
 // deletedVersions). The file is decrypted only when there is at least one and
 // the exceptions do not cover the whole file. Matches they cover are dropped.
-func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
+func (h *historyChecker) Check(file string) ([]violation, []warning, error) {
 	rule, err := ruleOf(h.cfg, file)
 	if err != nil {
 		return nil, nil, err
 	}
 	// An entry without key covers every match and the warning: nothing could
 	// be reported, so the file is not decrypted.
-	if rule == nil || h.ex.AllowsFile(file) {
+	if rule == nil || h.exceptions.AllowsFile(file) {
 		return nil, nil, nil
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, nil, err
 	}
-	loaded, ok := LoadEncrypted(file, data)
+	loaded, ok := loadEncrypted(file, data)
 	if !ok {
 		return nil, nil, nil
 	}
@@ -98,7 +96,7 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 		versions[i].Format = loaded.Format
 	}
 
-	decrypted, err := decryptFile(file, loaded)
+	decrypted, err := decryptFile(file, loaded, h.decryptionOrder)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,16 +104,16 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 	if decrypted.Whole {
 		return h.checkWhole(file, rule, decrypted, versions, usesDeleted)
 	}
-	var violations []Violation
+	var violations []violation
 	for _, l := range partialLeaks(decrypted, versions) {
-		if h.ex.Allows(file, l.Secret.Path) {
+		if h.exceptions.Allows(file, l.Secret.Path) {
 			continue
 		}
-		violations = append(violations, Violation{
+		violations = append(violations, violation{
 			File:    file,
-			Kind:    LeakedValue,
+			Kind:    kindLeakedValue,
 			Rule:    rule.Index,
-			Finding: Finding{Path: l.Secret.Path, Comment: l.Secret.Comment},
+			Finding: finding{Path: l.Secret.Path, Comment: l.Secret.Comment},
 			Commit:  l.Version.Commit,
 			Source:  sourceOf(file, l.Version),
 		})
@@ -126,10 +124,16 @@ func (h *historyChecker) Check(file string) ([]Violation, []Warning, error) {
 // checkWhole compares a file encrypted as a whole. A difference warns only in
 // the commit where the file stops being plaintext, or else every later edit
 // would warn forever.
-func (h *historyChecker) checkWhole(file string, rule *Rule, d decryptedFile, versions []plainVersion, usesDeleted bool) ([]Violation, []Warning, error) {
+func (h *historyChecker) checkWhole(
+	file string,
+	rule *creationRule,
+	d decryptedFile,
+	versions []plainVersion,
+	usesDeleted bool,
+) ([]violation, []warning, error) {
 	if v, ok := wholeMatch(d, versions); ok {
-		return []Violation{{
-			File: file, Kind: LeakedContent, Rule: rule.Index,
+		return []violation{{
+			File: file, Kind: kindLeakedContent, Rule: rule.Index,
 			Commit: v.Commit, Source: sourceOf(file, v),
 		}}, nil, nil
 	}
@@ -145,7 +149,7 @@ func (h *historyChecker) checkWhole(file string, rule *Rule, d decryptedFile, ve
 		return nil, nil, nil
 	}
 	first := versions[0]
-	return nil, []Warning{{File: file, Commit: first.Commit, Source: sourceOf(file, first)}}, nil
+	return nil, []warning{{File: file, Commit: first.Commit, Source: sourceOf(file, first)}}, nil
 }
 
 // plaintextAtHead reports whether the HEAD version of file is missing or
@@ -163,27 +167,111 @@ func (h *historyChecker) plaintextAtHead(file string) (bool, error) {
 }
 
 // plainVersions returns the plaintext versions of path in every ref, newest
-// first, without a Format.
+// first, without a Format: they are parsed in the format of the file they are
+// compared with. Each path is read once per checker; the caller gets its own
+// copy of the list, which it may change.
 func (h *historyChecker) plainVersions(path string) ([]plainVersion, error) {
-	blobs, err := h.repo.pathVersions(path)
-	if err != nil {
-		return nil, err
+	if _, ok := h.versions[path]; !ok {
+		if err := h.readVersions([]string{path}); err != nil {
+			return nil, err
+		}
 	}
-	hashes := make([]string, len(blobs))
-	for i, b := range blobs {
-		hashes[i] = b.Blob
+	return slices.Clone(h.versions[path]), nil
+}
+
+// prefetch reads, with one git log and one cat-file, the plaintext versions of
+// the files Check will compare (sops-encrypted files with a rule that the
+// exceptions do not cover whole) and of the staged deletions that may count
+// for them (see deletedVersions). pre-commit runs the hook in one process
+// (require_serial), so the history is walked once per run, not once per file.
+// A file in plaintext or that cannot be read is left to Check, which reads no
+// history for it.
+func (h *historyChecker) prefetch(files []string) error {
+	var checked []string
+	for _, file := range files {
+		rule, err := ruleOf(h.cfg, file)
+		if err != nil {
+			return err
+		}
+		if rule == nil || h.exceptions.AllowsFile(file) {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		if _, encrypted := loadEncrypted(file, data); encrypted {
+			checked = append(checked, file)
+		}
+	}
+	if len(checked) == 0 {
+		return nil
+	}
+	deleted, err := h.deletedCandidates()
+	if err != nil {
+		return err
+	}
+	paths := slices.Clone(checked)
+	for _, c := range deleted {
+		renamed := slices.ContainsFunc(checked, func(file string) bool { return isRename(c.Path, file) })
+		if c.required || renamed {
+			paths = append(paths, c.Path)
+		}
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool {
+		_, read := h.versions[path]
+		return read
+	})
+	if len(paths) == 0 {
+		return nil
+	}
+	return h.readVersions(paths)
+}
+
+// readVersions reads the plaintext versions of paths together into versions.
+func (h *historyChecker) readVersions(paths []string) error {
+	blobs, err := h.repo.pathsVersions(paths)
+	if err != nil {
+		return err
+	}
+	var hashes []string
+	for _, path := range paths {
+		for _, b := range blobs[path] {
+			hashes = append(hashes, b.Blob)
+		}
 	}
 	contents, err := h.repo.readBlobs(hashes)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var versions []plainVersion
-	for _, b := range blobs {
-		if data := contents[b.Blob]; isPlaintext(path, data) {
-			versions = append(versions, plainVersion{Path: path, Commit: shortCommit(b.Commit), Data: data})
+	if h.versions == nil {
+		h.versions = make(map[string][]plainVersion, len(paths))
+	}
+	for _, path := range paths {
+		versions := []plainVersion{}
+		for _, b := range blobs[path] {
+			if data := contents[b.Blob]; isPlaintext(path, data) {
+				versions = append(versions, plainVersion{Path: path, Commit: shortCommit(b.Commit), Data: data})
+			}
 		}
+		h.versions[path] = versions
 	}
-	return versions, nil
+	return nil
+}
+
+// deletedCandidate is a file the index deletes. Its HEAD version and its
+// plaintext versions are read when a checked file first needs them.
+type deletedCandidate struct {
+	stagedDeletion
+	// structured is the kind of the path by its name.
+	structured bool
+	// required is set when the HEAD version is plaintext and the file's own
+	// rule requires encrypting it.
+	required bool
+
+	// head is the HEAD version, once headRead is set.
+	head     []byte
+	headRead bool
 }
 
 // deletedVersions returns the plaintext versions of the staged deletions that
@@ -217,14 +305,11 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 		if !counts {
 			continue
 		}
-		if !c.versionsRead {
-			c.versions, err = h.plainVersions(c.Path)
-			if err != nil {
-				return nil, err
-			}
-			c.versionsRead = true
+		v, err := h.plainVersions(c.Path)
+		if err != nil {
+			return nil, err
 		}
-		versions = append(versions, c.versions...)
+		versions = append(versions, v...)
 	}
 	return versions, nil
 }
@@ -236,10 +321,10 @@ func (h *historyChecker) deletedVersions(file string, format formats.Format) ([]
 // key or a token is valid in no structured format, but a README or a shell
 // script may load as YAML, dotenv or INI by accident, hence the directory.
 func sameKind(c *deletedCandidate, file string, format formats.Format) bool {
-	if c.structured == IsStructured(format) {
+	if c.structured == isStructured(format) {
 		return true
 	}
-	if !IsStructured(format) || !sameDir(c.Path, file) {
+	if !isStructured(format) || !sameDir(c.Path, file) {
 		return false
 	}
 	branches, err := storeFor(format).LoadPlainFile(c.head)
@@ -265,7 +350,7 @@ func (h *historyChecker) findDeletedCandidates() ([]*deletedCandidate, error) {
 		return nil, err
 	}
 	var candidates, ruled []*deletedCandidate
-	var rules []*Rule
+	var rules []*creationRule
 	for _, d := range deletions {
 		// ruleOf also returns nil for these: asked first, so that a skipped
 		// file is told apart from a file without a rule.
@@ -278,7 +363,7 @@ func (h *historyChecker) findDeletedCandidates() ([]*deletedCandidate, error) {
 		}
 		c := &deletedCandidate{
 			stagedDeletion: d,
-			structured:     IsStructured(formats.FormatForPath(d.Path)),
+			structured:     isStructured(formats.FormatForPath(d.Path)),
 		}
 		candidates = append(candidates, c)
 		rule, err := ruleOf(h.cfg, d.Path)
@@ -321,10 +406,6 @@ func (h *historyChecker) readHeads(candidates []*deletedCandidate) error {
 	return nil
 }
 
-// sopsNameParts are the parts of a file name that only say how sops reads or
-// marks it: they do not name the file.
-var sopsNameParts = []string{"yaml", "yml", "json", "env", "ini", "enc", "sops"}
-
 // isRename reports whether to is from renamed: both in the same directory,
 // with the same renameKey. A file of the same name in another directory is
 // no rename: a repository holds many config.yaml and .env files, and moving
@@ -355,34 +436,34 @@ func renameKey(path string) string {
 
 // ruleOf returns the rule of path, or nil when it has none or is a file the
 // hook never checks. It only looks at the path.
-func ruleOf(cfg *Config, path string) (*Rule, error) {
+func ruleOf(cfg *sopsConfig, path string) (*creationRule, error) {
 	skip, err := neverChecked(cfg, path)
 	if err != nil || skip {
 		return nil, err
 	}
 	rule, err := cfg.RuleFor(path)
 	if err != nil {
-		return nil, &ConfigError{Err: err}
+		return nil, &configError{Err: err}
 	}
 	return rule, nil
 }
 
 // requiresEncryption reports whether the existing checks would report data,
-// as the content of path under rule, as NotEncrypted or ContainsSecret: data
+// as the content of path under rule, as kindNotEncrypted or kindContainsSecret: data
 // is plaintext and rule requires encrypting it.
-func requiresEncryption(path string, data []byte, rule *Rule, requireAll bool) (bool, error) {
+func requiresEncryption(path string, data []byte, rule *creationRule, requireAll bool) (bool, error) {
 	if !isPlaintext(path, data) {
 		return false, nil
 	}
 	if err := rule.Options.Validate(); err != nil {
-		return false, &ConfigError{Err: fmt.Errorf("creation rule %d: %w", rule.Index, err)}
+		return false, &configError{Err: fmt.Errorf("creation rule %d: %w", rule.Index, err)}
 	}
 	violations, err := checkPlaintext(path, data, rule, requireAll)
 	if err != nil {
 		return false, err
 	}
 	for _, v := range violations {
-		if v.Kind == NotEncrypted || v.Kind == ContainsSecret {
+		if v.Kind == kindNotEncrypted || v.Kind == kindContainsSecret {
 			return true, nil
 		}
 	}
@@ -392,8 +473,8 @@ func requiresEncryption(path string, data []byte, rule *Rule, requireAll bool) (
 // isPlaintext reports whether data, as the content of path, is neither
 // encrypted nor a broken encrypted file.
 func isPlaintext(path string, data []byte) bool {
-	_, encrypted := LoadEncrypted(path, data)
-	return !encrypted && !HasSopsMarks(data)
+	_, encrypted := loadEncrypted(path, data)
+	return !encrypted && !hasSopsMarks(data)
 }
 
 // sourceOf returns the path of v when it is not file.
@@ -404,7 +485,7 @@ func sourceOf(file string, v plainVersion) string {
 	return v.Path
 }
 
-// shortCommit returns the first 7 characters of a commit hash.
+// shortCommit returns the first shortCommitLength characters of a commit hash.
 func shortCommit(commit string) string {
-	return commit[:min(len(commit), 7)]
+	return commit[:min(len(commit), shortCommitLength)]
 }

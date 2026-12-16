@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/getsops/sops/v3"
@@ -12,6 +13,15 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	"github.com/getsops/sops/v3/logging"
 )
+
+// errCannotDecrypt is returned when the file cannot be decrypted with the
+// keys of whoever runs the hook. It stands alone: sops' own error can quote
+// values or comments, so it is never wrapped.
+var errCannotDecrypt = errors.New("cannot decrypt it")
+
+// decryptionOrderEnv is the variable sops decrypt reads its decryption order
+// from, as --decryption-order.
+const decryptionOrderEnv = "SOPS_DECRYPTION_ORDER"
 
 // init silences every sops logger for the whole package, not only decryption:
 // Tree.Decrypt logs a comment it cannot decrypt, with its text, at warning
@@ -23,10 +33,22 @@ func init() {
 	}
 }
 
-// errCannotDecrypt is returned when the file cannot be decrypted with the
-// keys of whoever runs the hook. It stands alone: sops' own error can quote
-// values or comments, so it is never wrapped.
-var errCannotDecrypt = errors.New("cannot decrypt it")
+// parseDecryptionOrder reads a decryption order as sops decrypt does: a comma
+// separated list of key types, tried in that order before any other type of
+// the key group, and sops' default (age, then PGP) when it is empty. A
+// repeated type is an error.
+func parseDecryptionOrder(value string) ([]string, error) {
+	if value == "" {
+		return slices.Clone(sops.DefaultDecryptionOrder), nil
+	}
+	order := strings.Split(value, ",")
+	for i, keyType := range order {
+		if slices.Contains(order[:i], keyType) {
+			return nil, fmt.Errorf("%s: duplicate decryption key type %q", decryptionOrderEnv, keyType)
+		}
+	}
+	return order, nil
+}
 
 // secretItem is a value or comment that was encrypted in the file, decrypted.
 type secretItem struct {
@@ -95,18 +117,19 @@ func (c *collectingCipher) Encrypt(any, []byte, string) (string, error) {
 }
 
 // decryptFile decrypts loaded in memory with the keys of whoever runs the hook
-// (sops' local key service: age, PGP, KMS...). The MAC is not checked: the
+// (sops' local key service: age, PGP, KMS...), trying the key types of a key
+// group in decryptionOrder (see parseDecryptionOrder). The MAC is not checked: the
 // hook only needs the values. Any failure is errCannotDecrypt with the file
 // name and nothing else.
 //
 // loaded is consumed: its tree is decrypted in place and holds plaintext
 // afterwards, even if decryptFile fails.
-func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
+func decryptFile(file string, loaded encryptedFile, decryptionOrder []string) (decryptedFile, error) {
 	fail := fmt.Errorf("%s: %w", file, errCannotDecrypt)
 
 	paths := printablePaths(loaded.Tree.Branches, loaded.Format)
 	key, err := loaded.Tree.Metadata.GetDataKeyWithKeyServices(
-		[]keyservice.KeyServiceClient{keyservice.NewLocalClient()}, nil)
+		[]keyservice.KeyServiceClient{keyservice.NewLocalClient()}, decryptionOrder)
 	if err != nil {
 		return decryptedFile{}, fail
 	}
@@ -122,7 +145,7 @@ func decryptFile(file string, loaded Loaded) (decryptedFile, error) {
 
 	return decryptedFile{
 		Format:   loaded.Format,
-		Whole:    !IsStructured(loaded.Format) || !OptionsFromMetadata(loaded.Tree.Metadata).SelectsWhatToEncrypt(),
+		Whole:    !isStructured(loaded.Format) || !optionsFromMetadata(loaded.Tree.Metadata).SelectsWhatToEncrypt(),
 		Branches: loaded.Tree.Branches,
 		Secrets:  cipher.secrets,
 	}, nil

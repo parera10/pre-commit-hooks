@@ -2,6 +2,7 @@ package sopskeeper
 
 import (
 	"os"
+	"slices"
 	"testing"
 
 	"filippo.io/age"
@@ -15,9 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// sopsDecryptionOrder is the order sops decrypt uses when
+// SOPS_DECRYPTION_ORDER is not set.
+var sopsDecryptionOrder = slices.Clone(sops.DefaultDecryptionOrder)
+
 // encryptFixture encrypts plain with sops and a throwaway age key generated
 // for the call, so no key material lives in the repository.
-func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts Options) []byte {
+func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts encryptionOptions) []byte {
 	t.Helper()
 
 	out, _ := encryptFixtureKey(t, format, plain, opts)
@@ -26,7 +31,7 @@ func encryptFixture(t *testing.T, format formats.Format, plain []byte, opts Opti
 
 // encryptFixtureKey is encryptFixture that also returns the age identity
 // (the secret key) that decrypts the result.
-func encryptFixtureKey(t *testing.T, format formats.Format, plain []byte, opts Options) ([]byte, string) {
+func encryptFixtureKey(t *testing.T, format formats.Format, plain []byte, opts encryptionOptions) ([]byte, string) {
 	t.Helper()
 
 	identity, err := age.GenerateHybridIdentity()
@@ -106,7 +111,7 @@ func TestEncryptFixture(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			out := encryptFixture(t, tt.format, []byte(tt.plain), Options{EncryptedRegex: "^" + key + "$"})
+			out := encryptFixture(t, tt.format, []byte(tt.plain), encryptionOptions{EncryptedRegex: "^" + key + "$"})
 
 			tree, err := storeFor(tt.format).LoadEncryptedFile(out)
 			require.NoError(t, err)

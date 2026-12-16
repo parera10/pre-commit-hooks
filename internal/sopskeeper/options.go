@@ -7,14 +7,15 @@ import (
 	"github.com/getsops/sops/v3"
 )
 
-// errMultipleOptions repeats the message sops prints for the same mistake.
+// errMultipleOptions repeats the message sops prints for a .sops.yaml rule
+// with more than one of these options (config/config.go of sops v3.13.3).
 var errMultipleOptions = errors.New(
 	"cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, " +
-		"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex in the same file",
+		"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
 )
 
-// Options are the sops settings that decide which values of a file get encrypted.
-type Options struct {
+// encryptionOptions are the sops settings that decide which values of a file get encrypted.
+type encryptionOptions struct {
 	UnencryptedSuffix       string `yaml:"unencrypted_suffix"`
 	EncryptedSuffix         string `yaml:"encrypted_suffix"`
 	UnencryptedRegex        string `yaml:"unencrypted_regex"`
@@ -24,7 +25,7 @@ type Options struct {
 }
 
 // Validate fails when more than one option is set or a regex does not compile.
-func (o Options) Validate() error {
+func (o encryptionOptions) Validate() error {
 	set := 0
 	for _, v := range o.all() {
 		if v != "" {
@@ -43,22 +44,22 @@ func (o Options) Validate() error {
 }
 
 // WithDefault returns the options sops applies when none is set.
-func (o Options) WithDefault() Options {
-	if o == (Options{}) {
-		return Options{UnencryptedSuffix: sops.DefaultUnencryptedSuffix}
+func (o encryptionOptions) WithDefault() encryptionOptions {
+	if o == (encryptionOptions{}) {
+		return encryptionOptions{UnencryptedSuffix: sops.DefaultUnencryptedSuffix}
 	}
 	return o
 }
 
 // SelectsWhatToEncrypt reports whether the options list what to encrypt,
 // instead of what to leave in clear.
-func (o Options) SelectsWhatToEncrypt() bool {
+func (o encryptionOptions) SelectsWhatToEncrypt() bool {
 	return o.EncryptedRegex != "" || o.EncryptedSuffix != "" || o.EncryptedCommentRegex != ""
 }
 
-// OptionsFromMetadata reads the options a sops file stores in its metadata.
-func OptionsFromMetadata(m sops.Metadata) Options {
-	return Options{
+// optionsFromMetadata reads the options a sops file stores in its metadata.
+func optionsFromMetadata(m sops.Metadata) encryptionOptions {
+	return encryptionOptions{
 		UnencryptedSuffix:       m.UnencryptedSuffix,
 		EncryptedSuffix:         m.EncryptedSuffix,
 		UnencryptedRegex:        m.UnencryptedRegex,
@@ -69,7 +70,7 @@ func OptionsFromMetadata(m sops.Metadata) Options {
 }
 
 // ApplyTo writes the options into the metadata.
-func (o Options) ApplyTo(m *sops.Metadata) {
+func (o encryptionOptions) ApplyTo(m *sops.Metadata) {
 	m.UnencryptedSuffix = o.UnencryptedSuffix
 	m.EncryptedSuffix = o.EncryptedSuffix
 	m.UnencryptedRegex = o.UnencryptedRegex
@@ -78,7 +79,7 @@ func (o Options) ApplyTo(m *sops.Metadata) {
 	m.EncryptedCommentRegex = o.EncryptedCommentRegex
 }
 
-func (o Options) all() [6]string {
+func (o encryptionOptions) all() [6]string {
 	return [6]string{
 		o.UnencryptedSuffix,
 		o.EncryptedSuffix,

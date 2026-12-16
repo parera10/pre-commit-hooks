@@ -25,12 +25,12 @@ func replaceNthEncrypted(t *testing.T, data []byte, n int, replacement string) [
 	return []byte(string(data[:loc[0]]) + replacement + string(data[loc[1]:]))
 }
 
-func loadYAMLBranches(t *testing.T, data []byte) (sops.TreeBranches, Options) {
+func loadYAMLBranches(t *testing.T, data []byte) (sops.TreeBranches, encryptionOptions) {
 	t.Helper()
 
 	tree, err := storeFor(formats.Yaml).LoadEncryptedFile(data)
 	require.NoError(t, err)
-	return tree.Branches, OptionsFromMetadata(tree.Metadata)
+	return tree.Branches, optionsFromMetadata(tree.Metadata)
 }
 
 func loadPlainBranches(t *testing.T, plain string) sops.TreeBranches {
@@ -44,7 +44,7 @@ func loadPlainBranches(t *testing.T, plain string) sops.TreeBranches {
 func TestPlaintextFindings(t *testing.T) {
 	const secretKey = "token"
 
-	encrypted := func(t *testing.T, plain string, opts Options) []byte {
+	encrypted := func(t *testing.T, plain string, opts encryptionOptions) []byte {
 		t.Helper()
 		return encryptFixture(t, formats.Yaml, []byte(plain), opts)
 	}
@@ -59,245 +59,245 @@ func TestPlaintextFindings(t *testing.T) {
 	tests := []struct {
 		name     string
 		format   formats.Format // YAML when zero (Binary): binary files are never walked
-		branches func(t *testing.T) (sops.TreeBranches, Options)
-		mode     SpyMode
-		want     []Finding
+		branches func(t *testing.T) (sops.TreeBranches, encryptionOptions)
+		mode     spyMode
+		want     []finding
 	}{
 		{
 			name: "clean_encrypted_file",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadYAMLBranches(t, encrypted(t, "db:\n  token: plain-value\n  user: x\n", Options{}))
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadYAMLBranches(t, encrypted(t, "db:\n  token: plain-value\n  user: x\n", encryptionOptions{}))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{},
+			mode: spyOnlyPlaintext,
+			want: nil,
 		},
 		{
 			name: "empty_values_left_by_sops",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := encrypted(t, "token: plain-value\nempty: \"\"\nnothing:\n#\nlist: []\n", Options{})
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := encrypted(t, "token: plain-value\nempty: \"\"\nnothing:\n#\nlist: []\n", encryptionOptions{})
 				return loadYAMLBranches(t, out)
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{},
+			mode: spyOnlyPlaintext,
+			want: nil,
 		},
 		{
 			name: "empty_value_everything_mode",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "empty: \"\"\ntoken: x\n#\nother: y\n"), Options{EncryptedRegex: "^(empty|token)$"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "empty: \"\"\ntoken: x\n#\nother: y\n"), encryptionOptions{EncryptedRegex: "^(empty|token)$"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "token"}},
+			mode: spyEverything,
+			want: []finding{{Path: "token"}},
 		},
 		{
 			name: "hand_added_value",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := encrypted(t, "db:\n  token: plain-value\n  user: x\n", Options{EncryptedRegex: "^token$"})
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := encrypted(t, "db:\n  token: plain-value\n  user: x\n", encryptionOptions{EncryptedRegex: "^token$"})
 				return loadYAMLBranches(t, replaceNthEncrypted(t, out, 0, "plain-value"))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{{Path: "db:token"}},
+			mode: spyOnlyPlaintext,
+			want: []finding{{Path: "db:token"}},
 		},
 		{
 			name: "hand_typed_encrypted_prefix",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := encrypted(t, "db:\n  token: plain-value\n  user: x\n", Options{})
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := encrypted(t, "db:\n  token: plain-value\n  user: x\n", encryptionOptions{})
 				return loadYAMLBranches(t, replaceNthEncrypted(t, out, 0, "ENC[AES256_GCM,S3CRET]"))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{{Path: "db:token"}},
+			mode: spyOnlyPlaintext,
+			want: []finding{{Path: "db:token"}},
 		},
 		{
 			name: "non_string_value",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := encrypted(t, "name: x\n", Options{})
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := encrypted(t, "name: x\n", encryptionOptions{})
 				return loadYAMLBranches(t, append([]byte("port: 5432\nenabled: true\n"), out...))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{{Path: "port"}, {Path: "enabled"}},
+			mode: spyOnlyPlaintext,
+			want: []finding{{Path: "port"}, {Path: "enabled"}},
 		},
 		{
 			name: "plaintext_comment",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := string(encrypted(t, "token: plain-value\n", Options{}))
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := string(encrypted(t, "token: plain-value\n", encryptionOptions{}))
 				out = strings.Replace(out, "token:", "# secreto\ntoken:", 1)
 				return loadYAMLBranches(t, []byte(out))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{{Path: "", Comment: true}},
+			mode: spyOnlyPlaintext,
+			want: []finding{{Path: "", Comment: true}},
 		},
 		{
 			name: "multi_document_yaml",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				out := encrypted(t, "token: first\n---\ntoken: second\n", Options{})
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				out := encrypted(t, "token: first\n---\ntoken: second\n", encryptionOptions{})
 				branches, _ := loadYAMLBranches(t, out)
 				require.Len(t, branches, 2)
 				return loadYAMLBranches(t, replaceNthEncrypted(t, out, 2, "second"))
 			},
-			mode: OnlyPlaintext,
-			want: []Finding{{Path: secretKey}},
+			mode: spyOnlyPlaintext,
+			want: []finding{{Path: secretKey}},
 		},
 		{
 			name: "list_items",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "secrets:\n  - a\n  - b\nother: c\n"), Options{EncryptedRegex: "^secrets$"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "secrets:\n  - a\n  - b\nother: c\n"), encryptionOptions{EncryptedRegex: "^secrets$"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "secrets"}, {Path: "secrets"}},
+			mode: spyEverything,
+			want: []finding{{Path: "secrets"}, {Path: "secrets"}},
 		},
 		{
 			name: "unencrypted_comment_regex_no_panic",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "# nosecret here\na: 1\n# other\nb: x\n"), Options{UnencryptedCommentRegex: `^\s*nosecret`}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "# nosecret here\na: 1\n# other\nb: x\n"), encryptionOptions{UnencryptedCommentRegex: `^\s*nosecret`}
 			},
-			mode: Everything,
+			mode: spyEverything,
 			want: nil, // only the absence of a panic and an error is asserted
 		},
 		{
 			name: "option_encrypted_suffix",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "api_secret: a\npublic: b\n"), Options{EncryptedSuffix: "_secret"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "api_secret: a\npublic: b\n"), encryptionOptions{EncryptedSuffix: "_secret"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "api_secret"}},
+			mode: spyEverything,
+			want: []finding{{Path: "api_secret"}},
 		},
 		{
 			name: "option_unencrypted_suffix",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "api_secret: a\npublic_unencrypted: b\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "api_secret: a\npublic_unencrypted: b\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "api_secret"}},
+			mode: spyEverything,
+			want: []finding{{Path: "api_secret"}},
 		},
 		{
 			name: "option_encrypted_regex",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "api_secret: a\npublic: b\n"), Options{EncryptedRegex: "^api_"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "api_secret: a\npublic: b\n"), encryptionOptions{EncryptedRegex: "^api_"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "api_secret"}},
+			mode: spyEverything,
+			want: []finding{{Path: "api_secret"}},
 		},
 		{
 			name: "option_unencrypted_regex",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "api_secret: a\ntoken: c\npublic: b\n"), Options{UnencryptedRegex: "^public$"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "api_secret: a\ntoken: c\npublic: b\n"), encryptionOptions{UnencryptedRegex: "^public$"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "api_secret"}, {Path: "token"}},
+			mode: spyEverything,
+			want: []finding{{Path: "api_secret"}, {Path: "token"}},
 		},
 		{
 			name: "option_encrypted_comment_regex",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "a: x\n# sops:enc\nb: y\n"), Options{EncryptedCommentRegex: `^\s*sops:enc`}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "a: x\n# sops:enc\nb: y\n"), encryptionOptions{EncryptedCommentRegex: `^\s*sops:enc`}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "b"}},
+			mode: spyEverything,
+			want: []finding{{Path: "b"}},
 		},
 		{
 			name: "printable_key_segments_kept",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "db-1:\n  api.key_2: a\n"), Options{EncryptedRegex: "^api"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "db-1:\n  api.key_2: a\n"), encryptionOptions{EncryptedRegex: "^api"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "db-1:api.key_2"}},
+			mode: spyEverything,
+			want: []finding{{Path: "db-1:api.key_2"}},
 		},
 		{
 			name: "key_with_space_replaced",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "db:\n  \"token S3CRET\": a\n"), Options{EncryptedRegex: "^token"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "db:\n  \"token S3CRET\": a\n"), encryptionOptions{EncryptedRegex: "^token"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "db:" + unprintableKey}},
+			mode: spyEverything,
+			want: []finding{{Path: "db:" + unprintableKey}},
 		},
 		{
 			name: "key_with_colon_replaced_whole",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "db:\n  \"token:S3CRET\": a\n"), Options{EncryptedRegex: "^token"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "db:\n  \"token:S3CRET\": a\n"), encryptionOptions{EncryptedRegex: "^token"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "db:" + unprintableKey}},
+			mode: spyEverything,
+			want: []finding{{Path: "db:" + unprintableKey}},
 		},
 		{
 			name: "key_of_64_characters_kept",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "token"+strings.Repeat("x", 59)+": a\n"), Options{EncryptedRegex: "^token"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "token"+strings.Repeat("x", 59)+": a\n"), encryptionOptions{EncryptedRegex: "^token"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "token" + strings.Repeat("x", 59)}},
+			mode: spyEverything,
+			want: []finding{{Path: "token" + strings.Repeat("x", 59)}},
 		},
 		{
 			name: "key_longer_than_64_characters_replaced",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "token"+strings.Repeat("x", 60)+": a\n"), Options{EncryptedRegex: "^token"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "token"+strings.Repeat("x", 60)+": a\n"), encryptionOptions{EncryptedRegex: "^token"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: unprintableKey}},
+			mode: spyEverything,
+			want: []finding{{Path: unprintableKey}},
 		},
 		{
 			name: "under_unprintable_key",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "\"a b\":\n  # note\n  c: x\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "\"a b\":\n  # note\n  c: x\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: unprintableKey, Comment: true}, {Path: unprintableKey + ":c"}},
+			mode: spyEverything,
+			want: []finding{{Path: unprintableKey, Comment: true}, {Path: unprintableKey + ":c"}},
 		},
 		{
 			name: "token_shaped_key_replaced",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "db:\n  aB3dE6gH9jK2mN5p: a\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "db:\n  aB3dE6gH9jK2mN5p: a\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "db:" + unprintableKey}},
+			mode: spyEverything,
+			want: []finding{{Path: "db:" + unprintableKey}},
 		},
 		{
 			name: "token_shaped_key_of_15_characters_kept",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "aB3dE6gH9jK2mN5: a\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "aB3dE6gH9jK2mN5: a\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "aB3dE6gH9jK2mN5"}},
+			mode: spyEverything,
+			want: []finding{{Path: "aB3dE6gH9jK2mN5"}},
 		},
 		{
 			name: "long_mixed_names_with_separators_kept",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "AWS_SECRET_ACCESS_KEY2: a\nkubernetesVersion-1: b\nimage.tag.v2Release: c\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "AWS_SECRET_ACCESS_KEY2: a\nkubernetesVersion-1: b\nimage.tag.v2Release: c\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "AWS_SECRET_ACCESS_KEY2"}, {Path: "kubernetesVersion-1"}, {Path: "image.tag.v2Release"}},
+			mode: spyEverything,
+			want: []finding{{Path: "AWS_SECRET_ACCESS_KEY2"}, {Path: "kubernetesVersion-1"}, {Path: "image.tag.v2Release"}},
 		},
 		{
 			name:   "dotenv_value_starting_with_equals_replaced",
 			format: formats.Dotenv,
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return plainOf(t, formats.Dotenv, "abcdefgh==\nAPP=x\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return plainOf(t, formats.Dotenv, "abcdefgh==\nAPP=x\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: unprintableKey}, {Path: "APP"}},
+			mode: spyEverything,
+			want: []finding{{Path: unprintableKey}, {Path: "APP"}},
 		},
 		{
 			name:   "ini_value_starting_with_equals_replaced",
 			format: formats.Ini,
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return plainOf(t, formats.Ini, "[s]\nabcdefgh==\napp = x\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return plainOf(t, formats.Ini, "[s]\nabcdefgh==\napp = x\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "s:" + unprintableKey}, {Path: "s:app"}},
+			mode: spyEverything,
+			want: []finding{{Path: "s:" + unprintableKey}, {Path: "s:app"}},
 		},
 		{
 			// In YAML the value is not what is left of a split line.
 			name: "yaml_value_starting_with_equals_kept",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "abcdefgh: \"=\"\n"), Options{UnencryptedSuffix: "_unencrypted"}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "abcdefgh: \"=\"\n"), encryptionOptions{UnencryptedSuffix: "_unencrypted"}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "abcdefgh"}},
+			mode: spyEverything,
+			want: []finding{{Path: "abcdefgh"}},
 		},
 		{
 			name: "option_unencrypted_comment_regex",
-			branches: func(t *testing.T) (sops.TreeBranches, Options) {
-				return loadPlainBranches(t, "a: x\n# nosecret\nb: y\n"), Options{UnencryptedCommentRegex: `^\s*nosecret`}
+			branches: func(t *testing.T) (sops.TreeBranches, encryptionOptions) {
+				return loadPlainBranches(t, "a: x\n# nosecret\nb: y\n"), encryptionOptions{UnencryptedCommentRegex: `^\s*nosecret`}
 			},
-			mode: Everything,
-			want: []Finding{{Path: "a"}},
+			mode: spyEverything,
+			want: []finding{{Path: "a"}},
 		},
 	}
 
@@ -307,10 +307,10 @@ func TestPlaintextFindings(t *testing.T) {
 
 			branches, opts := tt.branches(t)
 
-			var got []Finding
+			var got []finding
 			var err error
 			require.NotPanics(t, func() {
-				got, err = PlaintextFindings(branches, opts, tt.mode, cmp.Or(tt.format, formats.Yaml))
+				got, err = plaintextFindings(branches, opts, tt.mode, cmp.Or(tt.format, formats.Yaml))
 			})
 			require.NoError(t, err)
 			if tt.want != nil {

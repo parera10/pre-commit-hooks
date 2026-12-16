@@ -9,7 +9,7 @@ import (
 )
 
 func TestLoadEncrypted(t *testing.T) {
-	opts := Options{EncryptedRegex: "^token$"}
+	opts := encryptionOptions{EncryptedRegex: "^token$"}
 
 	tests := []struct {
 		name       string
@@ -44,6 +44,15 @@ func TestLoadEncrypted(t *testing.T) {
 			},
 			wantOK:     true,
 			wantFormat: formats.Binary,
+		},
+		{
+			name: "encrypted yaml saved without an extension",
+			path: "creds",
+			data: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Yaml, []byte("token: plain-value\n"), opts)
+			},
+			wantOK:     true,
+			wantFormat: formats.Yaml,
 		},
 		{
 			name: "encrypted json saved under a binary name",
@@ -87,7 +96,7 @@ func TestLoadEncrypted(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			loaded, ok := LoadEncrypted(tt.path, tt.data(t))
+			loaded, ok := loadEncrypted(tt.path, tt.data(t))
 
 			assert.Equal(t, tt.wantOK, ok)
 			if tt.wantOK {
@@ -114,7 +123,7 @@ func TestIsStructured(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.want, IsStructured(tt.format))
+			assert.Equal(t, tt.want, isStructured(tt.format))
 		})
 	}
 }
@@ -128,7 +137,7 @@ func TestHasSopsMarks(t *testing.T) {
 
 	encrypted := func(format formats.Format, plain string) func(t *testing.T) []byte {
 		return func(t *testing.T) []byte {
-			return encryptFixture(t, format, []byte(plain), Options{})
+			return encryptFixture(t, format, []byte(plain), encryptionOptions{})
 		}
 	}
 	text := func(s string) func(*testing.T) []byte {
@@ -155,7 +164,7 @@ func TestHasSopsMarks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.want, HasSopsMarks(tt.data(t)))
+			assert.Equal(t, tt.want, hasSopsMarks(tt.data(t)))
 		})
 	}
 }

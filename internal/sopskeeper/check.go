@@ -12,120 +12,6 @@ import (
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 )
 
-// Kind is the way a file breaks what .sops.yaml demands.
-type Kind int
-
-const (
-	// NotEncrypted is a plaintext file that sops would encrypt.
-	NotEncrypted Kind = iota
-	// HandEdited is a value or comment in clear inside an encrypted file,
-	// according to the options stored in the file itself.
-	HandEdited
-	// NeedsReencrypt is a value or comment the current rule encrypts but the
-	// file does not (the policy changed after the file was encrypted).
-	NeedsReencrypt
-	// ContainsSecret is a plaintext file with a value the rule says to encrypt.
-	ContainsSecret
-	// Unreadable is a file with sops' marks that no sops store can load.
-	Unreadable
-	// LeakedValue is an encrypted value or comment that a plaintext version
-	// in git history already held.
-	LeakedValue
-	// LeakedContent is a file encrypted as a whole that is identical to a
-	// plaintext version in git history.
-	LeakedContent
-)
-
-// errUnwalkable replaces the errors of sops' stores and tree walk, which can
-// quote a key or a value of the file (a non-string key is printed with %s).
-var errUnwalkable = errors.New("sops cannot walk the file")
-
-// Violation is a problem found in a file. It never carries the content.
-type Violation struct {
-	File    string
-	Kind    Kind
-	Rule    int     // 1-based index of the creation rule
-	Finding Finding // zero for NotEncrypted and LeakedContent
-	// Commit is the short commit of the plaintext version, for the Leaked kinds.
-	Commit string
-	// Source is the path of the plaintext version, empty when it is File.
-	Source string
-}
-
-// ConfigError is a problem with .sops.yaml, not with the checked file.
-type ConfigError struct {
-	Err error
-}
-
-func (e *ConfigError) Error() string {
-	return e.Err.Error()
-}
-
-func (e *ConfigError) Unwrap() error {
-	return e.Err
-}
-
-// CheckFile checks file against the creation rule sops would use for it.
-// Configuration problems are returned as *ConfigError; I/O errors are not
-// wrapped; a file sops cannot walk wraps errUnwalkable, without sops' error.
-func CheckFile(cfg *Config, file string, requireAll bool) ([]Violation, error) {
-	skip, err := neverChecked(cfg, file)
-	if err != nil {
-		return nil, err
-	}
-	if skip {
-		return nil, nil
-	}
-
-	rule, err := cfg.RuleFor(file)
-	if err != nil {
-		return nil, &ConfigError{Err: err}
-	}
-	if rule == nil {
-		return nil, nil
-	}
-	if err := rule.Options.Validate(); err != nil {
-		return nil, &ConfigError{Err: fmt.Errorf("creation rule %d: %w", rule.Index, err)}
-	}
-
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-
-	var violations []Violation
-	loaded, ok := LoadEncrypted(file, data)
-	switch {
-	case ok:
-		violations, err = checkEncrypted(file, data, loaded, rule)
-	case HasSopsMarks(data) && mayBeSopsFile(file):
-		// sops filestatus and sops decrypt fail on it too; read as plaintext,
-		// a value added by hand would pass under the catch-all rule.
-		violations = []Violation{{File: file, Kind: Unreadable, Rule: rule.Index}}
-	default:
-		violations, err = checkPlaintext(file, data, rule, requireAll)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return uniqueViolations(violations), nil
-}
-
-// uniqueViolations drops repeated violations and keeps the first of each, in
-// order: the items of a list share their key path, so two plaintext items
-// would print the same line twice.
-func uniqueViolations(violations []Violation) []Violation {
-	seen := make(map[Violation]bool, len(violations))
-	unique := violations[:0]
-	for _, v := range violations {
-		if !seen[v] {
-			seen[v] = true
-			unique = append(unique, v)
-		}
-	}
-	return unique
-}
-
 // rootOnlyNeverChecked are configuration files of git, pre-commit and this hook
 // that are only meaningful at the repository root, where pre-commit runs.
 var rootOnlyNeverChecked = []string{
@@ -140,11 +26,125 @@ var rootOnlyNeverChecked = []string{
 // directory.
 var neverCheckedAnywhere = []string{".gitignore", ".gitattributes"}
 
+// violationKind is the way a file breaks what .sops.yaml demands.
+type violationKind int
+
+const (
+	// kindNotEncrypted is a plaintext file that sops would encrypt.
+	kindNotEncrypted violationKind = iota
+	// kindHandEdited is a value or comment in clear inside an encrypted file,
+	// according to the options stored in the file itself.
+	kindHandEdited
+	// kindNeedsReencrypt is a value or comment the current rule encrypts but the
+	// file does not (the policy changed after the file was encrypted).
+	kindNeedsReencrypt
+	// kindContainsSecret is a plaintext file with a value the rule says to encrypt.
+	kindContainsSecret
+	// kindUnreadable is a file with sops' marks that no sops store can load.
+	kindUnreadable
+	// kindLeakedValue is an encrypted value or comment that a plaintext version
+	// in git history already held.
+	kindLeakedValue
+	// kindLeakedContent is a file encrypted as a whole that is identical to a
+	// plaintext version in git history.
+	kindLeakedContent
+)
+
+// errUnwalkable replaces the errors of sops' stores and tree walk, which can
+// quote a key or a value of the file (a non-string key is printed with %s).
+var errUnwalkable = errors.New("sops cannot walk the file")
+
+// violation is a problem found in a file. It never carries the content.
+type violation struct {
+	File    string
+	Kind    violationKind
+	Rule    int     // 1-based index of the creation rule
+	Finding finding // zero for kindNotEncrypted and kindLeakedContent
+	// Commit is the short commit of the plaintext version, for kindLeakedValue and kindLeakedContent.
+	Commit string
+	// Source is the path of the plaintext version, empty when it is File.
+	Source string
+}
+
+// configError is a problem with .sops.yaml, not with the checked file.
+type configError struct {
+	Err error
+}
+
+func (e *configError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *configError) Unwrap() error {
+	return e.Err
+}
+
+// checkFile checks file against the creation rule sops would use for it.
+// Configuration problems are returned as *configError; I/O errors are not
+// wrapped; a file sops cannot walk wraps errUnwalkable, without sops' error.
+func checkFile(cfg *sopsConfig, file string, requireAll bool) ([]violation, error) {
+	skip, err := neverChecked(cfg, file)
+	if err != nil {
+		return nil, err
+	}
+	if skip {
+		return nil, nil
+	}
+
+	rule, err := cfg.RuleFor(file)
+	if err != nil {
+		return nil, &configError{Err: err}
+	}
+	if rule == nil {
+		return nil, nil
+	}
+	if err := rule.Options.Validate(); err != nil {
+		return nil, &configError{Err: fmt.Errorf("creation rule %d: %w", rule.Index, err)}
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+
+	var violations []violation
+	loaded, ok := loadEncrypted(file, data)
+	switch {
+	case ok:
+		violations, err = checkEncrypted(file, data, loaded, rule)
+	case hasSopsMarks(data) && mayBeSopsFile(file):
+		// sops filestatus and sops decrypt fail on it too; read as plaintext,
+		// a value added by hand would pass under the catch-all rule.
+		violations = []violation{{File: file, Kind: kindUnreadable, Rule: rule.Index}}
+	default:
+		violations, err = checkPlaintext(file, data, rule, requireAll)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return uniqueViolations(violations), nil
+}
+
+// uniqueViolations drops repeated violations and keeps the first of each, in
+// order: the items of a list share their key path, so two plaintext items
+// would print the same line twice.
+func uniqueViolations(violations []violation) []violation {
+	seen := make(map[violation]bool, len(violations))
+	var unique []violation
+	for _, v := range violations {
+		if !seen[v] {
+			seen[v] = true
+			unique = append(unique, v)
+		}
+	}
+	return unique
+}
+
 // neverChecked reports whether file is one the hook skips: the .sops.yaml in
 // use, the root-level configuration files of git and pre-commit, and the
 // .gitignore and .gitattributes of any directory. It is path-based: it reads
 // nothing.
-func neverChecked(cfg *Config, file string) (bool, error) {
+func neverChecked(cfg *sopsConfig, file string) (bool, error) {
 	if slices.Contains(neverCheckedAnywhere, filepath.Base(file)) {
 		return true, nil
 	}
@@ -172,8 +172,8 @@ func sameFile(a, b string) (bool, error) {
 
 // checkEncrypted looks for values in clear inside a sops-encrypted file:
 // first by the options stored in the file (a), then by the current rule (b).
-func checkEncrypted(file string, data []byte, loaded Loaded, rule *Rule) ([]Violation, error) {
-	if !IsStructured(loaded.Format) {
+func checkEncrypted(file string, data []byte, loaded encryptedFile, rule *creationRule) ([]violation, error) {
+	if !isStructured(loaded.Format) {
 		return nil, nil
 	}
 
@@ -181,7 +181,7 @@ func checkEncrypted(file string, data []byte, loaded Loaded, rule *Rule) ([]Viol
 	// (b) loads the file again.
 	unwalkable := fmt.Errorf("%s: %w", file, errUnwalkable)
 	tree := loaded.Tree
-	handEdited, err := PlaintextFindings(tree.Branches, OptionsFromMetadata(tree.Metadata), OnlyPlaintext, loaded.Format)
+	handEdited, err := plaintextFindings(tree.Branches, optionsFromMetadata(tree.Metadata), spyOnlyPlaintext, loaded.Format)
 	if err != nil {
 		return nil, unwalkable
 	}
@@ -190,33 +190,33 @@ func checkEncrypted(file string, data []byte, loaded Loaded, rule *Rule) ([]Viol
 	if err != nil {
 		return nil, unwalkable
 	}
-	stale, err := PlaintextFindings(tree.Branches, rule.Options.WithDefault(), OnlyPlaintext, loaded.Format)
+	stale, err := plaintextFindings(tree.Branches, rule.Options.WithDefault(), spyOnlyPlaintext, loaded.Format)
 	if err != nil {
 		return nil, unwalkable
 	}
 
-	reported := make(map[Finding]bool, len(handEdited))
-	violations := make([]Violation, 0, len(handEdited)+len(stale))
+	reported := make(map[finding]bool, len(handEdited))
+	violations := make([]violation, 0, len(handEdited)+len(stale))
 	for _, f := range handEdited {
 		reported[f] = true
-		violations = append(violations, Violation{File: file, Kind: HandEdited, Rule: rule.Index, Finding: f})
+		violations = append(violations, violation{File: file, Kind: kindHandEdited, Rule: rule.Index, Finding: f})
 	}
 	for _, f := range stale {
 		if !reported[f] {
-			violations = append(violations, Violation{File: file, Kind: NeedsReencrypt, Rule: rule.Index, Finding: f})
+			violations = append(violations, violation{File: file, Kind: kindNeedsReencrypt, Rule: rule.Index, Finding: f})
 		}
 	}
 	return violations, nil
 }
 
 // checkPlaintext applies the rule to a file that is not encrypted.
-func checkPlaintext(file string, data []byte, rule *Rule, requireAll bool) ([]Violation, error) {
+func checkPlaintext(file string, data []byte, rule *creationRule, requireAll bool) ([]violation, error) {
 	if rule.HasPathRegex() || requireAll {
-		return []Violation{{File: file, Kind: NotEncrypted, Rule: rule.Index}}, nil
+		return []violation{{File: file, Kind: kindNotEncrypted, Rule: rule.Index}}, nil
 	}
 
 	format := formats.FormatForPath(file)
-	if !rule.Options.SelectsWhatToEncrypt() || !IsStructured(format) {
+	if !rule.Options.SelectsWhatToEncrypt() || !isStructured(format) {
 		return nil, nil
 	}
 
@@ -228,7 +228,7 @@ func checkPlaintext(file string, data []byte, rule *Rule, requireAll bool) ([]Vi
 	for _, branch := range branches {
 		stringifyKeys(branch)
 	}
-	findings, err := PlaintextFindings(branches, rule.Options, Everything, format)
+	findings, err := plaintextFindings(branches, rule.Options, spyEverything, format)
 	if err != nil {
 		// The rule options are already validated and the keys are strings, so
 		// this is about the content (a number beyond int64): sops cannot walk
@@ -236,9 +236,9 @@ func checkPlaintext(file string, data []byte, rule *Rule, requireAll bool) ([]Vi
 		return nil, fmt.Errorf("%s: %w", file, errUnwalkable)
 	}
 
-	violations := make([]Violation, len(findings))
+	violations := make([]violation, len(findings))
 	for i, f := range findings {
-		violations[i] = Violation{File: file, Kind: ContainsSecret, Rule: rule.Index, Finding: f}
+		violations[i] = violation{File: file, Kind: kindContainsSecret, Rule: rule.Index, Finding: f}
 	}
 	return violations, nil
 }

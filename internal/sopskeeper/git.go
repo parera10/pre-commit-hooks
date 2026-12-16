@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,42 +121,66 @@ func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// pathVersions lists the versions of path in every ref, newest first, one per
-// blob (with its newest commit). Merge commits count, diffed against each
-// parent: a conflict resolved by hand yields a blob no other commit holds.
-// --full-history keeps the commits of a merged branch that a merge TREESAME to
-// one parent would hide, and --diff-merges=separate overrides log.diffMerges,
-// which would change what -m means. Deletions and submodule entries are
-// skipped. A repository without commits has none.
-func (g *gitRepo) pathVersions(path string) ([]blobVersion, error) {
-	out, err := g.run(nil, "log", "--all", "--full-history", "--diff-merges=separate",
-		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "--", path)
+// pathsVersions lists, with one git log, the versions of each path in every
+// ref, newest first, one per blob (with its newest commit), keyed by the path
+// as given. A commit shows a path only when the path differs from one of its
+// parents, which is when a walk of that path alone would show it too, so each
+// list is the one a walk per path would give. Only the file at the path
+// counts: when the path was a directory in some commit, the files under it are
+// not versions of it. Merge commits count, diffed
+// against each parent: a conflict resolved by hand yields a blob no other
+// commit holds. --full-history keeps the commits of a merged branch that a
+// merge TREESAME to one parent would hide, and --diff-merges=separate
+// overrides log.diffMerges, which would change what -m means. Deletions and
+// submodule entries are skipped. A repository without commits has none.
+func (g *gitRepo) pathsVersions(paths []string) (map[string][]blobVersion, error) {
+	asGiven := make(map[string][]string, len(paths))
+	for _, p := range paths {
+		clean := path.Clean(filepath.ToSlash(p))
+		if !slices.Contains(asGiven[clean], p) {
+			asGiven[clean] = append(asGiven[clean], p)
+		}
+	}
+	args := []string{"log", "--all", "--full-history", "--diff-merges=separate",
+		"--no-renames", "--no-abbrev", "--format=commit %H", "--raw", "-z", "--"}
+	out, err := g.run(nil, append(args, slices.Sorted(maps.Keys(asGiven))...)...)
 	if err != nil {
 		return nil, err
 	}
-	var versions []blobVersion
-	seen := map[string]bool{}
+	// "commit <hash>" and each ":<old mode> <new mode> <old blob> <new blob>
+	// <status>" are followed by a NUL, the latter then by its path and a NUL;
+	// the first raw entry of a commit starts with a newline.
+	versions := make(map[string][]blobVersion, len(paths))
+	type fileBlob struct{ file, blob string }
+	seen := map[fileBlob]bool{}
 	commit := ""
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if rest, ok := strings.CutPrefix(line, "commit "); ok {
+	tokens := strings.Split(string(out), "\x00")
+	for i := 0; i < len(tokens); i++ {
+		token := strings.TrimLeft(tokens[i], "\n")
+		if rest, ok := strings.CutPrefix(token, "commit "); ok {
 			commit = rest
 			continue
 		}
-		if !strings.HasPrefix(line, ":") {
+		if token == "" {
 			continue
 		}
-		// ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
-		meta, _, _ := strings.Cut(line, "\t")
+		meta, isRaw := strings.CutPrefix(token, ":")
 		fields := strings.Fields(meta)
-		if len(fields) != 5 || commit == "" {
+		hasPath := i+1 < len(tokens)
+		if !isRaw || len(fields) != 5 || commit == "" || !hasPath {
 			return nil, errGit
 		}
+		i++ // the path is the next token
+		file := tokens[i]
 		mode, blob := fields[1], fields[3]
-		if mode == gitlinkMode || isNullID(blob) || seen[blob] {
+		key := fileBlob{file: file, blob: blob}
+		if mode == gitlinkMode || isNullID(blob) || seen[key] {
 			continue
 		}
-		seen[blob] = true
-		versions = append(versions, blobVersion{Blob: blob, Commit: commit})
+		seen[key] = true
+		for _, given := range asGiven[file] {
+			versions[given] = append(versions[given], blobVersion{Blob: blob, Commit: commit})
+		}
 	}
 	return versions, nil
 }
