@@ -1,36 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test: runs the sops-keeper hook through `pre-commit try-repo`
-# against a throwaway client repository. Version: v20261211
+# against a throwaway client repository. Version: v20261216
 set -euo pipefail
-
-#######################################
-# Print an age recipient: a throwaway one when age-keygen exists, a fixed public one otherwise
-#
-# Globals:
-#   None
-# Arguments:
-#   None
-# Outputs:
-#   age public key to stdout.
-# Returns:
-#   None
-#######################################
-this::print_age_recipient() {
-  local key_file
-  key_file=''
-  local recipient
-  recipient=''
-  if command -v age-keygen 1> /dev/null; then
-    key_file="${TMPDIR:-/tmp}/$$.age-key"
-    age-keygen -o "${key_file}" 2> /dev/null
-    recipient="$(age-keygen -y "${key_file}")"
-    rm -f "${key_file}"
-  else
-    # a public key is not a secret; nobody holds its private half
-    recipient='age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'
-  fi
-  printf '%s\n' "${recipient}"
-}
 
 #######################################
 # Run the hook on one file and assert the outcome
@@ -39,6 +10,7 @@ this::print_age_recipient() {
 #   - exits from shell when the outcome is not the expected one.
 #
 # Globals:
+#   CLEAN_ENV_UNSET
 #   REPO_ROOT
 # Arguments:
 #   1: file to check (required, path)
@@ -61,7 +33,7 @@ this::assert_hook() {
   local status
   status=0
   printf '%s\n' "running sops-keeper on '${file}' (expecting ${expectation})..."
-  output="$(pre-commit try-repo "${REPO_ROOT}" sops-keeper --files "${file}" 2>&1)" || status=$?
+  output="$(env "${CLEAN_ENV_UNSET[@]}" pre-commit try-repo "${REPO_ROOT}" sops-keeper --files "${file}" 2>&1)" || status=$?
   case "${expectation}" in
     fail)
       if [ "${status}" -eq 0 ]; then
@@ -94,9 +66,10 @@ this::assert_hook() {
 }
 
 #######################################
-# Run a command isolated from the developer's git config and sops keys
+# Run a command isolated from the developer's git config, sops settings and keys
 #
 # Globals:
+#   CLEAN_ENV_UNSET
 #   ISOLATED_HOME
 #   ISOLATED_KEY_FILE
 # Arguments:
@@ -108,8 +81,7 @@ this::assert_hook() {
 #######################################
 this::isolated() {
   env \
-    -u SOPS_AGE_KEY -u SOPS_AGE_KEY_CMD -u SOPS_AGE_SSH_PRIVATE_KEY_FILE \
-    -u SOPS_AGE_SSH_PRIVATE_KEY_CMD -u SOPS_CONFIG \
+    "${CLEAN_ENV_UNSET[@]}" \
     HOME="${ISOLATED_HOME}" XDG_CONFIG_HOME="${ISOLATED_HOME}" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.com \
@@ -234,17 +206,51 @@ this::check_history() {
     'sops-keeper: warning: secrets/api.yaml was in plaintext in git history'
 }
 
+#######################################
+# Check the hook end to end: part 1 through pre-commit try-repo, part 2 with --check-history
+#
+# Notes:
+#   - exits from shell when pre-commit is missing or older than 4.4.0, or a check fails.
+#
+# Globals:
+#   AGE_RECIPIENT
+#   CLEAN_ENV_UNSET
+#   ISOLATED_HOME
+#   ISOLATED_KEY_FILE
+#   PRE_COMMIT_MIN_MAJOR
+#   PRE_COMMIT_MIN_MINOR
+#   REPO_ROOT
+# Arguments:
+#   None
+# Outputs:
+#   Progress to stdout.
+# Returns:
+#   None
+#######################################
 main() {
   # global variables
   #
+  # INFO a public key is not a secret; nobody holds its private half, and the hook ignores key fields
+  readonly AGE_RECIPIENT='age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'
+  readonly PRE_COMMIT_MIN_MAJOR=4
+  readonly PRE_COMMIT_MIN_MINOR=4
   REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
   readonly REPO_ROOT
+  CLEAN_ENV_UNSET=()
   ISOLATED_HOME=''
   ISOLATED_KEY_FILE=''
   # local variables
   #
-  local recipient
-  recipient=''
+  local env_name
+  env_name=''
+  local env_names
+  env_names=''
+  local pre_commit_major
+  pre_commit_major=''
+  local pre_commit_minor
+  pre_commit_minor=''
+  local pre_commit_version
+  pre_commit_version=''
   local work_dir
   work_dir=''
   # main
@@ -253,7 +259,41 @@ main() {
     printf '%s\n' "'pre-commit' is NOT installed, exiting." >&2
     exit 1
   }
-  recipient="$(this::print_age_recipient)"
+  #
+  # Notes:
+  #   - the hook runs with 'language: unsupported', added in pre-commit 4.4.0.
+  #
+  pre_commit_version="$(pre-commit --version)"
+  pre_commit_version="${pre_commit_version##* }"
+  pre_commit_major="${pre_commit_version%%.*}"
+  pre_commit_minor="${pre_commit_version#*.}"
+  pre_commit_minor="${pre_commit_minor%%.*}"
+  if [[ ${pre_commit_major} =~ ^[0-9]+$ && ${pre_commit_minor} =~ ^[0-9]+$ ]]; then
+    :
+  else
+    printf '%s\n' "'${pre_commit_version}' pre-commit version could NOT be read, exiting." >&2
+    exit 1
+  fi
+  if [ "${pre_commit_major}" -lt "${PRE_COMMIT_MIN_MAJOR}" ] \
+    || { [ "${pre_commit_major}" -eq "${PRE_COMMIT_MIN_MAJOR}" ] && [ "${pre_commit_minor}" -lt "${PRE_COMMIT_MIN_MINOR}" ]; }; then
+    printf '%s\n' "'${pre_commit_version}' pre-commit is older than ${PRE_COMMIT_MIN_MAJOR}.${PRE_COMMIT_MIN_MINOR}.0, exiting." >&2
+    exit 1
+  fi
+  #
+  # Notes:
+  #   - every SOPS_ variable (config, recipients, keys) and SKIP would change what the hook or
+  #     sops does, so both parts run without them; HOME is kept for part 1, whose
+  #     pre-commit try-repo builds the hook with the developer's Go caches.
+  #
+  CLEAN_ENV_UNSET=(-u SKIP)
+  env_names="$(compgen -e)"
+  for env_name in ${env_names}; do
+    case "${env_name}" in
+      SOPS_*) CLEAN_ENV_UNSET+=(-u "${env_name}") ;;
+      *) ;;
+    esac
+  done
+  readonly CLEAN_ENV_UNSET
   work_dir="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is fixed
   trap "rm -rf -- '${work_dir}'" EXIT
@@ -263,7 +303,7 @@ main() {
   printf '%s\n' \
     'creation_rules:' \
     "  - path_regex: '^secrets/'" \
-    "    age: ${recipient}" > .sops.yaml
+    "    age: ${AGE_RECIPIENT}" > .sops.yaml
   printf '%s\n' 'password: hunter2' > secrets/db.yaml
   printf '%s\n' 'name: demo' > app.yaml
   git add .

@@ -26,9 +26,8 @@ You need:
 - Go, at the version in `go.mod`.
 - [golangci-lint](https://golangci-lint.run) v2 (the config is
   `.golangci.yaml`).
-- [pre-commit](https://pre-commit.com), for the end-to-end test.
-- Optionally `age-keygen`: the end-to-end test uses a throwaway age key when
-  it is installed and a fixed public key otherwise.
+- [pre-commit](https://pre-commit.com) 4.4.0 or later, for the end-to-end
+  test (its local hook uses `language: unsupported`).
 
 ## Checking a change
 
