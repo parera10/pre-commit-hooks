@@ -32,9 +32,6 @@ func runIn(t *testing.T, configYAML string, files map[string][]byte, getenv func
 
 	dir := t.TempDir()
 	t.Chdir(dir)
-	t.Cleanup(func(old string) func() { return func() { auditConfigPath = old } }(auditConfigPath))
-	auditConfigPath = filepath.Join(dir, "no-audit.yaml")
-
 	if configYAML != "" {
 		require.NoError(t, os.WriteFile(".sops.yaml", []byte(configYAML), 0o600))
 	}
@@ -42,13 +39,7 @@ func runIn(t *testing.T, configYAML string, files map[string][]byte, getenv func
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content, 0o600))
 	}
-	if getenv == nil {
-		getenv = func(string) string { return "" }
-	}
-
-	var stderr bytes.Buffer
-	code := Run(args, &stderr, getenv)
-	return code, stderr.String()
+	return runHere(t, getenv, args...)
 }
 
 func TestRun(t *testing.T) {
@@ -310,7 +301,8 @@ func TestRun(t *testing.T) {
 		require.NoError(t, os.WriteFile(audit, []byte("x: y\n"), 0o600))
 
 		t.Chdir(dir)
-		t.Cleanup(func(old string) func() { return func() { auditConfigPath = old } }(auditConfigPath))
+		old := auditConfigPath
+		t.Cleanup(func() { auditConfigPath = old })
 		auditConfigPath = audit
 
 		var stderr bytes.Buffer
@@ -423,14 +415,17 @@ func TestDescribeError(t *testing.T) {
 
 // runHere runs the command in the current directory, which the test has
 // already prepared, and returns the exit code and what it wrote.
-func runHere(t *testing.T, args ...string) (int, string) {
+func runHere(t *testing.T, getenv func(string) string, args ...string) (int, string) {
 	t.Helper()
 	old := auditConfigPath
 	t.Cleanup(func() { auditConfigPath = old })
 	auditConfigPath = filepath.Join(t.TempDir(), "no-audit.yaml")
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
 
 	var stderr bytes.Buffer
-	code := Run(args, &stderr, func(string) string { return "" })
+	code := Run(args, &stderr, getenv)
 	return code, stderr.String()
 }
 
@@ -474,7 +469,7 @@ func TestRunCheckHistory(t *testing.T) {
 		commit := commitPlain(t, git, file, plainSecrets)
 		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{EncryptedRegex: "^token$"})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 1, code)
 		assert.Equal(t, file+": value at token is the same as in a plaintext version in git history (commit "+commit+")\n"+
@@ -488,7 +483,7 @@ func TestRunCheckHistory(t *testing.T) {
 		commit := commitPlain(t, git, file, plainSecrets)
 		stageEncrypted(t, git, file, "token: n3w\nuser: app\n", formats.Yaml, encryptionOptions{})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 0, code)
 		assert.Equal(t, header+"warning: "+file+" was in plaintext in git history (commit "+commit+").\n"+
@@ -503,7 +498,7 @@ func TestRunCheckHistory(t *testing.T) {
 		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 		useSopsKey(t, "")
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+file+": cannot decrypt it to compare with its plaintext history (are its sops keys available?)\n", stderr)
@@ -520,7 +515,7 @@ func TestRunCheckHistory(t *testing.T) {
 		git("clone", "-q", "--depth", "1", "file://"+src, clone)
 		t.Chdir(clone)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"--check-history needs the full git history (this clone is shallow): "+
@@ -537,7 +532,7 @@ func TestRunCheckHistory(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(".git", "objects", blob[:2], blob[2:])))
 		stageEncrypted(t, git, file, plainSecrets, formats.Yaml, encryptionOptions{})
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"--check-history needs the full git history "+
@@ -554,7 +549,7 @@ func TestRunCheckHistory(t *testing.T) {
 		require.NoError(t, os.WriteFile(index, []byte("not an index"), 0o600))
 		t.Setenv("GIT_INDEX_FILE", index)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Equal(t, header+"git failed while reading history\n", stderr)
@@ -566,7 +561,7 @@ func TestRunCheckHistory(t *testing.T) {
 		writeFile(t, exceptionsFile, "history: [\n")
 		commitPlain(t, git, file, plainSecrets)
 
-		code, stderr := runHere(t, "--check-history", file)
+		code, stderr := runHere(t, nil, "--check-history", file)
 
 		assert.Equal(t, 2, code)
 		assert.Contains(t, stderr, header+exceptionsFile+": ")

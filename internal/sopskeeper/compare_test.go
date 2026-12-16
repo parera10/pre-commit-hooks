@@ -45,6 +45,10 @@ func TestWholeMatch(t *testing.T) {
 		{"binary_identical", binary, []plainVersion{version("aaaaaaa", formats.Binary, "raw\x00bytes")}, "aaaaaaa"},
 		{"binary_one_byte_changed", binary, []plainVersion{version("aaaaaaa", formats.Binary, "raw\x00byteX")}, ""},
 		{
+			"binary_empty_never_matches", decryptedFile{Format: formats.Binary, Whole: true, Secrets: []secretItem{{Path: "data"}}},
+			[]plainVersion{version("aaaaaaa", formats.Binary, "")}, "",
+		},
+		{
 			"binary_envelope_under_json_name", envelope(formats.Json, "{\"k\": \"v\"}\n"),
 			[]plainVersion{version("aaaaaaa", formats.Json, "{\"k\": \"v\"}\n")}, "aaaaaaa",
 		},
@@ -91,6 +95,8 @@ func TestWholeMatch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			got, ok := wholeMatch(tt.d, tt.versions)
 			assert.Equal(t, tt.want != "", ok)
 			assert.Equal(t, tt.want, got.Commit)
@@ -141,6 +147,7 @@ func TestPartialLeaks(t *testing.T) {
 		{"substring_is_not_a_value", secret("s3c"), []plainVersion{version("aaaaaaa", formats.Yaml, "a: s3cret\n")}, ""},
 		{"unloadable_with_substring", secret("s3cret"), []plainVersion{version("aaaaaaa", formats.Yaml, "a: [ s3cret")}, "aaaaaaa"},
 		{"unloadable_without_value", secret("s3cret"), []plainVersion{version("aaaaaaa", formats.Yaml, "a: [ other")}, ""},
+		{"unloadable_trimmed_comment", commentSecret, []plainVersion{version("aaaaaaa", formats.Yaml, "a: [\n#hunter2\n")}, "aaaaaaa"},
 		{
 			"first_version_in_order", secret("s3cret"),
 			[]plainVersion{
@@ -152,6 +159,8 @@ func TestPartialLeaks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			got := partialLeaks(tt.d, tt.versions)
 			if tt.want == "" {
 				assert.Empty(t, got)
@@ -189,16 +198,4 @@ func TestWholeMatchHandAddedListComment(t *testing.T) {
 			assert.True(t, matched)
 		})
 	}
-}
-
-func TestWholeMatchEmptyBinary(t *testing.T) {
-	d := decryptedFile{Format: formats.Binary, Whole: true, Secrets: []secretItem{{Path: "data"}}}
-	_, ok := wholeMatch(d, []plainVersion{version("aaaaaaa", formats.Binary, "")})
-	assert.False(t, ok)
-}
-
-func TestPartialLeaksUnloadableTrimmed(t *testing.T) {
-	d := decryptedFile{Format: formats.Yaml, Secrets: []secretItem{{Comment: true, Value: " hunter2"}}}
-	got := partialLeaks(d, []plainVersion{version("aaaaaaa", formats.Yaml, "a: [\n#hunter2\n")})
-	assert.Len(t, got, 1)
 }

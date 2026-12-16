@@ -8,52 +8,63 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOptions(t *testing.T) {
-	t.Run("validate_two_options", func(t *testing.T) {
-		err := encryptionOptions{EncryptedSuffix: "_e", UnencryptedSuffix: "_u"}.Validate()
-
-		require.Error(t, err)
-		assert.Equal(
-			t,
-			"cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, "+
-				"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
-			err.Error(),
-		)
-	})
-
-	t.Run("validate_single_option_ok", func(t *testing.T) {
-		require.NoError(t, encryptionOptions{EncryptedRegex: "^p$"}.Validate())
-		require.NoError(t, encryptionOptions{}.Validate())
-	})
-
-	regexFields := []struct {
-		name string
-		opts encryptionOptions
+func TestEncryptionOptions_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		opts    encryptionOptions
+		wantErr string // empty for none; "any" for an error of the regex package
 	}{
-		{"encrypted_regex", encryptionOptions{EncryptedRegex: "("}},
-		{"unencrypted_regex", encryptionOptions{UnencryptedRegex: "("}},
-		{"encrypted_comment_regex", encryptionOptions{EncryptedCommentRegex: "("}},
-		{"unencrypted_comment_regex", encryptionOptions{UnencryptedCommentRegex: "("}},
+		{
+			name: "two_options",
+			opts: encryptionOptions{EncryptedSuffix: "_e", UnencryptedSuffix: "_u"},
+			wantErr: "cannot use more than one of encrypted_suffix, unencrypted_suffix, encrypted_regex, " +
+				"unencrypted_regex, encrypted_comment_regex, or unencrypted_comment_regex for the same rule",
+		},
+		{name: "single_option", opts: encryptionOptions{EncryptedRegex: "^p$"}},
+		{name: "no_option", opts: encryptionOptions{}},
+		{name: "invalid_encrypted_regex", opts: encryptionOptions{EncryptedRegex: "("}, wantErr: "any"},
+		{name: "invalid_unencrypted_regex", opts: encryptionOptions{UnencryptedRegex: "("}, wantErr: "any"},
+		{name: "invalid_encrypted_comment_regex", opts: encryptionOptions{EncryptedCommentRegex: "("}, wantErr: "any"},
+		{name: "invalid_unencrypted_comment_regex", opts: encryptionOptions{UnencryptedCommentRegex: "("}, wantErr: "any"},
 	}
-	for _, tt := range regexFields {
-		t.Run("validate_invalid_"+tt.name, func(t *testing.T) {
-			require.Error(t, tt.opts.Validate())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tt.opts.Validate()
+
+			switch tt.wantErr {
+			case "":
+				require.NoError(t, err)
+			case "any":
+				require.Error(t, err)
+			default:
+				require.EqualError(t, err, tt.wantErr)
+			}
 		})
 	}
+}
 
-	t.Run("with_default_empty", func(t *testing.T) {
-		got := encryptionOptions{}.WithDefault()
+func TestEncryptionOptions_WithDefault(t *testing.T) {
+	tests := []struct {
+		name string
+		opts encryptionOptions
+		want encryptionOptions
+	}{
+		{name: "empty", opts: encryptionOptions{}, want: encryptionOptions{UnencryptedSuffix: "_unencrypted"}},
+		{name: "keeps_existing", opts: encryptionOptions{EncryptedRegex: "^p$"}, want: encryptionOptions{EncryptedRegex: "^p$"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, "_unencrypted", got.UnencryptedSuffix)
-	})
+			assert.Equal(t, tt.want, tt.opts.WithDefault())
+		})
+	}
+}
 
-	t.Run("with_default_keeps_existing", func(t *testing.T) {
-		in := encryptionOptions{EncryptedRegex: "^p$"}
-
-		assert.Equal(t, in, in.WithDefault())
-	})
-
-	selects := []struct {
+func TestEncryptionOptions_SelectsWhatToEncrypt(t *testing.T) {
+	tests := []struct {
 		name string
 		opts encryptionOptions
 		want bool
@@ -66,19 +77,24 @@ func TestOptions(t *testing.T) {
 		{"unencrypted_comment_regex", encryptionOptions{UnencryptedCommentRegex: "a"}, false},
 		{"none", encryptionOptions{}, false},
 	}
-	for _, tt := range selects {
-		t.Run("selects_what_to_encrypt_"+tt.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			assert.Equal(t, tt.want, tt.opts.SelectsWhatToEncrypt())
 		})
 	}
+}
 
-	t.Run("metadata_roundtrip", func(t *testing.T) {
-		in := encryptionOptions{EncryptedRegex: "^p$"}
-		var m sops.Metadata
+// TestEncryptionOptions_ApplyTo also covers optionsFromMetadata, which reads
+// back what ApplyTo writes.
+func TestEncryptionOptions_ApplyTo(t *testing.T) {
+	t.Parallel()
+	in := encryptionOptions{EncryptedRegex: "^p$"}
+	var m sops.Metadata
 
-		in.ApplyTo(&m)
+	in.ApplyTo(&m)
 
-		assert.Equal(t, "^p$", m.EncryptedRegex)
-		assert.Equal(t, in, optionsFromMetadata(m))
-	})
+	assert.Equal(t, "^p$", m.EncryptedRegex)
+	assert.Equal(t, in, optionsFromMetadata(m))
 }

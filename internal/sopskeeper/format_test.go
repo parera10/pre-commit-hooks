@@ -46,6 +46,15 @@ func TestLoadEncrypted(t *testing.T) {
 			wantFormat: formats.Binary,
 		},
 		{
+			name: "encrypted yaml saved without an extension",
+			path: "creds",
+			data: func(t *testing.T) []byte {
+				return encryptFixture(t, formats.Yaml, []byte("token: plain-value\n"), opts)
+			},
+			wantOK:     true,
+			wantFormat: formats.Yaml,
+		},
+		{
 			name: "encrypted json saved under a binary name",
 			path: "secrets.json.enc",
 			data: func(t *testing.T) []byte {

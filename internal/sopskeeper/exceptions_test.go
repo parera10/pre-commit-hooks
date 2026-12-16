@@ -80,7 +80,7 @@ func TestLoadExceptions(t *testing.T) {
 	}
 }
 
-func TestExceptionsAllows(t *testing.T) {
+func TestHistoryExceptions_Allows(t *testing.T) {
 	exc := historyExceptions{allow: []allowance{
 		{File: "k8s/a.yaml", Key: "data:username", Reason: "r"},
 		{File: "certs/legacy.bin", Reason: "r"},

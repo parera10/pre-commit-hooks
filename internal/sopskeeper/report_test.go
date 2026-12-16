@@ -29,45 +29,9 @@ func TestFormatWarning(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, formatWarning(tt.w))
-		})
-	}
-}
+			t.Parallel()
 
-func TestFormatLeaked(t *testing.T) {
-	tests := []struct {
-		name string
-		v    violation
-		want string
-	}{
-		{
-			name: "value",
-			v:    violation{File: "a.yaml", Kind: kindLeakedValue, Finding: finding{Path: "db:token"}, Commit: "1a2b3c4"},
-			want: "a.yaml: value at db:token is the same as in a plaintext version in git history (commit 1a2b3c4)\n" +
-				"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)",
-		},
-		{
-			name: "comment_other_source",
-			v:    violation{File: "a.yaml", Kind: kindLeakedValue, Finding: finding{Path: "db", Comment: true}, Commit: "1a2b3c4", Source: "old/app.yaml"},
-			want: "a.yaml: comment at db is the same as in a plaintext version in git history (old/app.yaml, commit 1a2b3c4)\n" +
-				"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)",
-		},
-		{
-			name: "content",
-			v:    violation{File: "a.yaml", Kind: kindLeakedContent, Commit: "1a2b3c4"},
-			want: "a.yaml: content is the same as a plaintext version in git history (commit 1a2b3c4)\n" +
-				"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)",
-		},
-		{
-			name: "content_other_source",
-			v:    violation{File: "a.yaml", Kind: kindLeakedContent, Commit: "1a2b3c4", Source: "old/app.yaml"},
-			want: "a.yaml: content is the same as a plaintext version in git history (old/app.yaml, commit 1a2b3c4)\n" +
-				"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, formatViolation(tt.v, ".sops.yaml"))
+			assert.Equal(t, tt.want, formatWarning(tt.w))
 		})
 	}
 }
@@ -125,10 +89,36 @@ func TestFormatViolation(t *testing.T) {
 			violation: violation{File: "values.yaml", Kind: kindContainsSecret, Rule: 3, Finding: finding{Path: "db:token"}},
 			want:      "values.yaml: contains db:token, which rule 3 of .sops.yaml requires to be encrypted",
 		},
+		{
+			name:      "leaked_value",
+			violation: violation{File: "a.yaml", Kind: kindLeakedValue, Finding: finding{Path: "db:token"}, Commit: "1a2b3c4"},
+			want: "a.yaml: value at db:token is the same as in a plaintext version in git history (commit 1a2b3c4)\n" +
+				"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)",
+		},
+		{
+			name:      "leaked_comment_other_source",
+			violation: violation{File: "a.yaml", Kind: kindLeakedValue, Finding: finding{Path: "db", Comment: true}, Commit: "1a2b3c4", Source: "old/app.yaml"},
+			want: "a.yaml: comment at db is the same as in a plaintext version in git history (old/app.yaml, commit 1a2b3c4)\n" +
+				"  (rotate the credential and encrypt the new one; if it is not a credential, allow it in .sops-keeper.yaml)",
+		},
+		{
+			name:      "leaked_content",
+			violation: violation{File: "a.yaml", Kind: kindLeakedContent, Commit: "1a2b3c4"},
+			want: "a.yaml: content is the same as a plaintext version in git history (commit 1a2b3c4)\n" +
+				"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)",
+		},
+		{
+			name:      "leaked_content_other_source",
+			violation: violation{File: "a.yaml", Kind: kindLeakedContent, Commit: "1a2b3c4", Source: "old/app.yaml"},
+			want: "a.yaml: content is the same as a plaintext version in git history (old/app.yaml, commit 1a2b3c4)\n" +
+				"  (rotate the credentials and encrypt the new ones; if none is a credential, allow the file in .sops-keeper.yaml)",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			assert.Equal(t, tt.want, formatViolation(tt.violation, ".sops.yaml"))
 		})
 	}

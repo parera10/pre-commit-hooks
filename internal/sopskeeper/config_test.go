@@ -21,7 +21,7 @@ func writeFile(t *testing.T, path, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
-func TestRuleFor(t *testing.T) {
+func TestSopsConfig_RuleFor(t *testing.T) {
 	tests := []struct {
 		name      string
 		config    string
@@ -118,7 +118,7 @@ func TestRuleFor(t *testing.T) {
 // TestRuleFor_matchesSops compares RuleFor with sops' own
 // config.LoadCreationRuleForFile on the same .sops.yaml and paths. Each rule
 // has its own encrypted_regex (^rule<N>$), so the rule sops picks is known.
-func TestRuleFor_matchesSops(t *testing.T) {
+func TestSopsConfig_RuleFor_matchesSops(t *testing.T) {
 	identity, err := age.GenerateHybridIdentity()
 	require.NoError(t, err)
 	recipient := identity.Recipient().String()

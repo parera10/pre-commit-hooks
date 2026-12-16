@@ -60,7 +60,7 @@ These are tested; a change that breaks one will not be merged.
   `parseCreationRuleForFile` at the version in `go.mod`, and format detection
   also probes the formats sops would not try: a sops bump must be checked
   against both. When the hook and sops can disagree, add a test that compares
-  them (as `TestRuleFor_matchesSops` does).
+  them (as `TestSopsConfig_RuleFor_matchesSops` does).
 - **Messages are documented where they are quoted.** A change to a message
   updates the README's output section and `scripts/e2e-try-repo.sh` in the same commit.
 - **Behaviour changes are documented.** A new case, flag or exit code goes in
