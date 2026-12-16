@@ -486,16 +486,19 @@ func TestGitRepo(t *testing.T) {
 		assert.Equal(t, []string{gitOutput(t, "rev-parse", "HEAD:a.yaml")}, blobsOf(versions))
 	})
 
-	for _, setting := range [][2]string{
-		{"diff.orderFile", ".gitorder"}, // a file that does not exist
-		{"i18n.logOutputEncoding", "UTF-16"},
-	} {
-		t.Run("config_"+setting[0], func(t *testing.T) {
+	configs := []struct {
+		name, key, value string
+	}{
+		{name: "missing_order_file", key: "diff.orderFile", value: ".gitorder"},
+		{name: "utf16_log_output", key: "i18n.logOutputEncoding", value: "UTF-16"},
+	}
+	for _, tt := range configs {
+		t.Run("config_"+tt.name, func(t *testing.T) {
 			git := gitRepoIn(t)
 			commitPlain(t, git, "a.yaml", "v1\n")
-			commitPlain(t, git, "b.yaml", "v1\n")
+			commitPlain(t, git, "b.yaml", "v2\n")
 			git("rm", "-q", "b.yaml")
-			git("config", setting[0], setting[1])
+			git("config", tt.key, tt.value)
 			repo, err := openGitRepo()
 			require.NoError(t, err)
 
@@ -504,8 +507,8 @@ func TestGitRepo(t *testing.T) {
 			deletions, err := repo.stagedDeletions()
 			require.NoError(t, err)
 
-			assert.Len(t, versions, 1)
-			assert.Len(t, deletions, 1)
+			assert.Equal(t, []string{gitOutput(t, "rev-parse", "HEAD:a.yaml")}, blobsOf(versions))
+			assert.Equal(t, []stagedDeletion{{Path: "b.yaml", Blob: gitOutput(t, "rev-parse", "HEAD:b.yaml")}}, deletions)
 		})
 	}
 

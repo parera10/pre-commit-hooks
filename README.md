@@ -378,7 +378,8 @@ With `--check-history`, code `2` also covers: not inside a git repository or
 git failing (`--check-history needs a git repository`, `git failed while
 reading history`), a repository git refuses because another user owns it
 (`--check-history: git refuses this repository because another user owns it;
-trust it with git config --global --add safe.directory <path>`), a shallow
+if you trust it, add it with git config --global --add safe.directory
+<path>`), a shallow
 clone (`--check-history needs the full git history (this clone is shallow):
 run git fetch --unshallow, or drop the flag`),
 missing objects (a partial clone: `--check-history needs the full git history

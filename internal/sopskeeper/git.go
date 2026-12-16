@@ -80,8 +80,8 @@ var pathspecEnv = []string{"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_NOG
 
 // openGitRepo checks the working directory is a work tree with full history.
 // A work tree git refuses for its ownership is told apart from no work tree
-// by asking again with every directory trusted: only to name the problem, the
-// commands of the hook never run so.
+// by asking again with every directory trusted, only to name the problem: the
+// hook's own commands never use it.
 func openGitRepo() (*gitRepo, error) {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -110,8 +110,8 @@ func openGitRepo() (*gitRepo, error) {
 // log.follow=true makes git log follow renames when one path is given,
 // whatever --no-renames says, printing rename entries with two paths, and
 // i18n.logOutputEncoding could re-encode the commit lines. The environment is
-// kept as it is, but for pathspecEnv (see openGitRepo): pre-commit and `git commit <paths>` select the
-// index with GIT_INDEX_FILE.
+// kept as it is, except for pathspecEnv (see openGitRepo): pre-commit and
+// `git commit <paths>` select the index with GIT_INDEX_FILE.
 func (g *gitRepo) run(stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{
 		"--no-pager",

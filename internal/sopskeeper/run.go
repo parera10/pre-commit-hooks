@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +36,8 @@ var auditConfigPath = "/etc/sops/audit.yaml"
 
 // Run is the hook: args are the command line without the program name. It
 // writes what it finds to stderr and returns the exit code.
+// With --check-history it changes the working directory of the process to the
+// top of the work tree (see newHistory) and unsets PWD.
 func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	cli, err := parseArgs(args, fileExists)
 	if err != nil {
@@ -52,16 +55,20 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 		return exitError
 	}
 
-	path, found := findConfigPath(cli.config, getenv)
-	if !found {
-		return exitOK
-	}
 	if cli.checkHistory {
 		// The history check moves to the top of the work tree (see newHistory).
-		if path, err = filepath.Abs(path); err != nil {
+		// os.Getwd trusts PWD, which a shell keeps through symbolic links: the
+		// absolute paths made before the move would then disagree with those
+		// made after it. Without PWD, every one of them is the physical path.
+		if err := os.Unsetenv("PWD"); err != nil {
 			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
 			return exitError
 		}
+	}
+
+	path, found := findConfigPath(cli.config, getenv)
+	if !found {
+		return exitOK
 	}
 	cfg, err := loadConfig(path)
 	if err != nil {
@@ -70,6 +77,12 @@ func Run(args []string, stderr io.Writer, getenv func(string) string) int {
 	}
 	if cfg == nil {
 		return exitOK
+	}
+	if cli.checkHistory {
+		if cfg.Path, err = filepath.Abs(cfg.Path); err != nil {
+			fmt.Fprintf(stderr, "sops-keeper: %v\n", err)
+			return exitError
+		}
 	}
 
 	var history *historyChecker
@@ -101,7 +114,7 @@ func newHistory(cfg *sopsConfig, cli cliArgs, getenv func(string) string) (*hist
 		return nil, nil, errors.New("--check-history needs a git repository")
 	case errors.Is(err, errDubiousOwnership):
 		return nil, nil, errors.New("--check-history: git refuses this repository because another user owns it; " +
-			"trust it with git config --global --add safe.directory <path>")
+			"if you trust it, add it with git config --global --add safe.directory <path>")
 	case errors.Is(err, errShallowClone):
 		return nil, nil, errors.New("--check-history needs the full git history (this clone is shallow): " +
 			"run git fetch --unshallow, or drop the flag")
@@ -110,7 +123,7 @@ func newHistory(cfg *sopsConfig, cli cliArgs, getenv func(string) string) (*hist
 	}
 	files, err := moveToTop(repo, cli.files)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("--check-history cannot move to the top of the work tree: %w", err)
 	}
 	ex, err := loadExceptions(exceptionsFile)
 	if err != nil {
@@ -119,6 +132,9 @@ func newHistory(cfg *sopsConfig, cli cliArgs, getenv func(string) string) (*hist
 	opts := historyOptions{requireAll: cli.requireAll, exceptions: ex, decryptionOrder: order}
 	return newHistoryChecker(repo, cfg, opts), files, nil
 }
+
+// gitPathEnv are the variables of git that hold a path.
+var gitPathEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"}
 
 // moveToTop changes the working directory to the top of the work tree and
 // returns files from there. At the top the files are returned as given.
@@ -133,6 +149,14 @@ func moveToTop(repo *gitRepo, files []string) ([]string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
 		return nil, err
+	}
+	// A relative path in git's environment would point elsewhere after the
+	// move.
+	for i, kv := range repo.env {
+		name, value, _ := strings.Cut(kv, "=")
+		if slices.Contains(gitPathEnv, name) && value != "" && !filepath.IsAbs(value) {
+			repo.env[i] = name + "=" + filepath.Join(wd, value)
+		}
 	}
 	fromTop := make([]string, len(files))
 	for i, file := range files {
